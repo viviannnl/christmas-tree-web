@@ -1,0 +1,17 @@
+{
+  "name": "christmas-tree-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Gesture-controlled interactive Christmas tree (Three.js + MediaPipe)",
+  "scripts": {
+    "start": "python3 -m http.server 8000",
+    "test": "node scripts/run-tests.mjs",
+    "test:unit": "node --test tests/unit",
+    "test:e2e": "playwright test",
+    "test:stability": "STABILITY=1 playwright test tests/e2e/stability.spec.js"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1"
+  }
+}

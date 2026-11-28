@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Christmas Tree 🎄</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎄</text></svg>">
+  <style>
+    :root {
+      --gold: #f6e3c4;
+      --gold-strong: #ffe2a8;
+      --glass: rgba(22, 15, 10, 0.46);
+      --line: rgba(255, 226, 180, 0.2);
+      --ease-out: cubic-bezier(.22, 1, .36, 1);
+    }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0806; }
+    body { font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--gold); -webkit-font-smoothing: antialiased; }
+    #scene { display: block; }
+    #ui { position: fixed; inset: 0; pointer-events: none; }
+
+    /* 加载 */
+    #loading { position: fixed; inset: 0; display: grid; place-items: center; z-index: 5;
+               color: #f3d7a6; font: italic 20px/1.5 "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+               letter-spacing: .04em; text-align: center; padding: 24px; background: #0b0806;
+               transition: opacity .9s ease; }
+    #loading.done { opacity: 0; pointer-events: none; }
+
+    /* 手势提示卡片：顶部居中的小药丸 */
+    .hint { position: absolute; top: 22px; left: 50%; display: flex; align-items: center; gap: 12px;
+            padding: 9px 18px 9px 14px; border-radius: 999px; background: var(--glass);
+            border: 1px solid var(--line); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+            opacity: 0; transform: translate(-50%, -8px); transition: opacity .5s ease, transform .5s var(--ease-out);
+            white-space: nowrap; }
+    .hint.visible { opacity: 1; transform: translate(-50%, 0); }
+    .hint.visible.dimmed { opacity: 0; }
+    .hint-icon { font-size: 18px; letter-spacing: .05em; }
+    .hint-text { font-size: 13.5px; letter-spacing: .05em; color: var(--gold); }
+
+    /* 事件反馈文字 */
+    .toast { position: absolute; top: 18px; left: 50%; transform: translate(-50%, 0) scale(.96); opacity: 0;
+             font: italic 30px/1.2 "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+             color: var(--gold-strong); letter-spacing: .02em; white-space: nowrap;
+             text-shadow: 0 0 18px rgba(255, 186, 90, .55), 0 0 2px rgba(0, 0, 0, .6);
+             transition: opacity .5s ease, transform .5s var(--ease-out); }
+    .toast.visible { opacity: 1; transform: translate(-50%, 0) scale(1); transition: opacity .25s ease, transform .4s var(--ease-out); }
+
+    /* 摄像头小窗 */
+    .camera-panel { position: fixed; right: 20px; bottom: 20px; width: 280px; aspect-ratio: 4 / 3;
+                    border-radius: 14px; overflow: hidden; background: rgba(12, 9, 7, .6);
+                    border: 1px solid rgba(255, 235, 200, .28); box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+                    transition: opacity .35s ease, transform .35s var(--ease-out); pointer-events: auto; }
+    .camera-panel.hidden { opacity: 0; transform: translateY(10px); pointer-events: none; }
+    .camera-panel video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+                          transform: scaleX(-1); opacity: 0; transition: opacity .6s ease; }
+    .camera-panel.has-video video { opacity: 1; }
+    .camera-panel canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .camera-message { position: absolute; inset: 0; display: grid; place-items: center; padding: 18px;
+                      text-align: center; font-size: 12.5px; line-height: 1.5; color: #e9d6b8; opacity: 0;
+                      transition: opacity .4s ease; }
+    .camera-panel.has-message .camera-message { opacity: 1; }
+    .camera-panel.has-video .camera-message { background: linear-gradient(transparent 55%, rgba(0,0,0,.55)); place-items: end center; }
+
+    /* 调试面板 */
+    .debug-panel { position: fixed; top: 14px; left: 14px; width: 330px; padding: 10px 12px; border-radius: 10px;
+                   background: rgba(0, 0, 0, .62); color: #d8efe6; font: 11px/1.55 ui-monospace, Menlo, monospace;
+                   white-space: pre; pointer-events: none; }
+    .debug-panel b { color: #fff; }
+    .debug-panel .warn { color: #ffcf5a; }
+    .debug-panel .rec { color: #ff6b6b; }
+
+    @media (max-width: 640px) {
+      .camera-panel { width: 160px; right: 12px; bottom: 12px; }
+      .toast { font-size: 24px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .hint, .toast, .camera-panel, #loading { transition-duration: .01s; }
+    }
+  </style>
+  <script type="importmap">
+  { "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  } }
+  </script>
+</head>
+<body>
+<div id="loading">Lighting up the tree…</div>
+<div id="ui"></div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
