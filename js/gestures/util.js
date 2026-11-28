@@ -39,6 +39,21 @@ export function isIndexPointing(lm) {
     curled(LM.MIDDLE_TIP, LM.MIDDLE_PIP) && curled(LM.RING_TIP, LM.RING_PIP) && curled(LM.PINKY_TIP, LM.PINKY_PIP);
 }
 
+const FINGERS = [[LM.INDEX_TIP, LM.INDEX_PIP], [LM.MIDDLE_TIP, LM.MIDDLE_PIP], [LM.RING_TIP, LM.RING_PIP], [LM.PINKY_TIP, LM.PINKY_PIP]];
+
+/** 几何上是拳头：四根手指都弯着（指尖比第二关节离手腕更近）。
+ *  MediaPipe 偶尔会把「食指朝下」之类的手也标成 Closed_Fist，用几何再确认一次 */
+export function isFistShape(lm) {
+  const w = lm[LM.WRIST];
+  return FINGERS.every(([tip, pip]) => dist(lm[tip], w) < dist(lm[pip], w) * 1.08);
+}
+
+/** 几何上是张开的手：至少 3 根手指伸直 */
+export function isOpenShape(lm) {
+  const w = lm[LM.WRIST];
+  return FINGERS.filter(([tip, pip]) => dist(lm[tip], w) > dist(lm[pip], w) * 1.1).length >= 3;
+}
+
 /** 从多只手里挑出离上一个跟踪点最近的那只（简单的跨帧跟踪） */
 export function nearestHand(hands, prevPoint, landmarkIndex) {
   let best = null, bestD = Infinity;

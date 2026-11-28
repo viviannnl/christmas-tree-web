@@ -1,7 +1,7 @@
 // npm test：一条命令跑完所有测试，最后打印汇总报告。任何一项失败，退出码就是 1。
 // 跳过的测试会单独列出，绝不算作通过。
 import { spawnSync } from 'node:child_process';
-import { readFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, rmSync, readdirSync } from 'node:fs';
 
 mkdirSync('test-results', { recursive: true });
 
@@ -17,7 +17,8 @@ function nodeTests(label, files) {
 }
 
 const groups = [
-  nodeTests('unit', ['tests/unit/lightSwitch.test.js', 'tests/unit/snow.test.js', 'tests/unit/circle.test.js', 'tests/unit/heart.test.js', 'tests/unit/robustness.test.js']),
+  // 手势单元测试 = tests/unit 里除了下面三组以外的所有 *.test.js（新加的测试文件会自动包含）
+  nodeTests('unit', readdirSync('tests/unit').filter((f) => f.endsWith('.test.js') && !['accuracy.test.js', 'fixtures.test.js', 'events.test.js', 'state.test.js'].includes(f)).sort().map((f) => `tests/unit/${f}`)),
   nodeTests('accuracy', ['tests/unit/accuracy.test.js']),
   nodeTests('fixtures', ['tests/unit/fixtures.test.js']),
   nodeTests('events-state', ['tests/unit/events.test.js', 'tests/unit/state.test.js'])
@@ -48,8 +49,8 @@ const lines = [
   'UNIT TESTS (unit + accuracy + fixtures + events/state)',
   `Passed: ${unit.pass}`, `Failed: ${unit.fail}`, `Skipped: ${unit.skipped}`,
   ...groups.map((g) => `  ${g.label.padEnd(13)} pass ${g.pass}  fail ${g.fail}  skipped ${g.skipped}`), '',
-  'GESTURE ACCURACY', ...['F1', 'F2', 'F3', 'F5'].map((g) => `${g}: ${pct(acc[g]?.recognition)}`), '',
-  'FALSE POSITIVE RATE', ...['F1', 'F2', 'F3', 'F5'].map((g) => `${g}: ${pct(acc[g]?.falsePositiveRate)}`), '',
+  'GESTURE ACCURACY', ...['F1', 'F2', 'F3', 'F5', 'SNAP'].map((g) => `${g}: ${pct(acc[g]?.recognition)}`), '',
+  'FALSE POSITIVE RATE', ...['F1', 'F2', 'F3', 'F5', 'SNAP'].map((g) => `${g}: ${pct(acc[g]?.falsePositiveRate)}`), '',
   'E2E TESTS', `Passed: ${e2e.pass}`, `Failed: ${e2e.fail}`, `Skipped: ${e2e.skipped}${e2e.flaky ? `\nFlaky: ${e2e.flaky}` : ''}`, '',
   'STRESS TEST', `Status: ${stress}`, '',
   'SCREENSHOT VALIDATION', `Status: ${screenshots}`, '',

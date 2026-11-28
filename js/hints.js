@@ -1,9 +1,10 @@
 // 手势提示卡片（屏幕顶部，一次一张，约 3 秒，淡入淡出）+ 事件触发时的短暂文字反馈。
 
 export const HINTS = [
-  { icon: '✊ → 🖐', text: 'Turn the lights on' },
+  { icon: '🫰', text: 'Snap your fingers for the lights' },
+  { icon: '✊ → 🖐', text: 'Or make a fist, then open your hand' },
   { icon: '🖐 ↓', text: 'Make it snow' },
-  { icon: '☝️ ↻', text: 'Wrap the tree with lights' },
+  { icon: '👇 🌀', text: 'Keep your hand still, stir with your finger' },
   { icon: '🫶', text: 'Send some love' }
 ];
 

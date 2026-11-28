@@ -41,12 +41,23 @@ const POS = {
   },
   F3: (rng) => {
     const r = realism(rng);
-    const loops = rng.int(1, 3);
+    const loops = rng.range(1.5, 3.5); // 一次搅拌：约 1.5 圈以上
+    // 搅拌（手基本不动，只有手指画圈）：相机位置随机（上方 / 平视 / 下方），深度 z 的响应强弱随机，手跟着晃的程度随机
+    const cam = rng.pick(['above', 'above', 'level', 'below']);
+    const elev = cam === 'above' ? rng.range(0.15, 0.6) : cam === 'below' ? -rng.range(0.15, 0.4) : rng.range(-0.05, 0.05);
     return {
-      frames: S.circle({ ...r, loops, radius: rng.range(0.07, 0.24), loopMs: rng.range(600, 1500), direction: rng.chance(0.5) ? 1 : -1,
-        wobble: rng.range(0, 0.15), dropout: rng.range(0, 0.3), cx: rng.range(0.4, 0.6), cy: rng.range(0.35, 0.55) }),
-      expect: loops
+      frames: S.stir({ ...r, angle: Math.PI + rng.range(-0.4, 0.4), loops, tilt: rng.range(0.3, 0.7), loopMs: rng.range(650, 1500),
+        direction: rng.chance(0.5) ? 1 : -1, elev, zScale: rng.range(0.5, 1.2), zNoise: rng.range(0.002, 0.008), follow: rng.range(0, 0.3),
+        cx: rng.range(0.35, 0.65), cy: rng.range(0.3, 0.55) }),
+      expect: 1 // 一次搅拌（不管搅几圈）只触发一次：灯串自动绕满
     };
+  },
+  // 打响指（麦克风 + 摄像头）：声音和画面的时间误差、声音晚到、捏住的时间长短都随机
+  SNAP: (rng) => {
+    const r = realism(rng);
+    const seq = S.snap({ ...r, readyMs: rng.range(180, 900), afterMs: rng.range(250, 600), audioOffset: rng.range(-120, 150),
+      prePose: rng.pick(['half', 'open', 'pointing']), x: rng.range(0.3, 0.7), y: rng.range(0.4, 0.8) });
+    return { frames: seq.frames, audio: seq.audio, audioLagMs: rng.range(0, 150), expect: 1 };
   },
   F5: (rng) => {
     const r = realism(rng);
@@ -78,15 +89,28 @@ const NEG = {
     (rng) => S.randomMotion({ ...realism(rng), durationMs: 5000 })
   ],
   F3: [
-    (rng) => S.circle({ ...realism(rng), loops: rng.range(0.3, 0.8) }),                         // 不到一圈
-    (rng) => S.circle({ ...realism(rng), loops: 2, radius: rng.range(0.015, 0.04) }),          // 太小（手抖）
-    (rng) => S.hold({ ...realism(rng), pose: 'pointing', durationMs: 3000, drift: 0.01 }),
-    (rng) => S.jumps({ ...realism(rng), durationMs: 2500 }),
-    (rng) => S.randomMotion({ ...realism(rng), poses: ['pointing'], durationMs: 5000, speed: rng.range(0.5, 1.2) }),
-    (rng) => S.circle({ ...realism(rng), loops: 2, pose: 'open', dropout: 0 }),               // 张开手画圈
-    (rng) => S.concat(S.circle({ ...realism(rng), loops: 0.6, direction: 1, startAngle: 0, postMs: 0 }),
-      S.circle({ ...realism(rng), loops: 0.6, direction: -1, startAngle: Math.PI * 1.2, preMs: 0 })), // 来回摆
-    (rng) => S.swipe({ ...realism(rng), pose: 'pointing', dy: 0.3, dx: 0.2, durationMs: 300, y: 0.3, blurDropout: 0 })
+    (rng) => S.stir({ ...realism(rng), angle: Math.PI, loops: rng.range(1.5, 3), mode: 'wiggle', tilt: rng.range(0.3, 0.7), zNoise: rng.range(0.002, 0.01) }), // 只是左右摆手指
+    (rng) => S.stir({ ...realism(rng), angle: Math.PI, loops: rng.range(1.5, 3), mode: 'nod', tilt: rng.range(0.3, 0.7) }),  // 只是前后点手指
+    (rng) => S.stir({ ...realism(rng), angle: Math.PI, loops: rng.range(1.5, 3), mode: 'arm', armRadius: rng.range(0.04, 0.12) }), // 整只手画圈，手指不动
+    (rng) => S.stir({ ...realism(rng), angle: Math.PI, loops: rng.range(0.3, 0.8) }),                         // 不到一圈
+    (rng) => S.stir({ ...realism(rng), angle: Math.PI, loops: 2, tilt: rng.range(0.02, 0.06) }),             // 太小（手抖）
+    (rng) => S.circle({ ...realism(rng), loops: rng.int(1, 3) }),                                              // 食指朝上画圈（旧手势）
+    (rng) => S.stir({ ...realism(rng), angle: Math.PI, loops: 2, pose: 'open' }),                             // 张开手搅
+    (rng) => S.stir({ ...realism(rng), angle: Math.PI, loops: 2, pose: 'fist' }),                             // 握拳搅
+    (rng) => S.hold({ ...realism(rng), pose: 'pointing', angle: Math.PI, durationMs: 3000, drift: 0.01 }),
+    (rng) => S.jumps({ ...realism(rng), angle: Math.PI, durationMs: 2500 }),
+    (rng) => S.randomMotion({ ...realism(rng), angle: Math.PI, poses: ['pointing'], durationMs: 5000 }),     // 食指朝下随便动
+    (rng) => S.swipe({ ...realism(rng), angle: Math.PI, pose: 'pointing', dy: 0.25, dx: 0.2, durationMs: 300, y: 0.4, blurDropout: 0 })
+  ],
+  SNAP: [
+    (rng) => S.snap({ ...realism(rng), withAudio: false }),                                         // 做了动作但没打响
+    (rng) => S.snap({ ...realism(rng), snap: false }),                                              // 捏着不动，旁边有人拍手
+    (rng) => S.snap({ ...realism(rng), audioOffset: rng.pick([-1, 1]) * rng.range(700, 1200), afterMs: 1500 }), // 声音和动作对不上
+    (rng) => withClaps(rng, S.randomMotion({ ...realism(rng), durationMs: 5000 })),                // 随便动 + 拍手 / 敲键盘
+    (rng) => withClaps(rng, S.randomMotion({ ...realism(rng), poses: ['open', 'pointing', 'half', 'fist'], durationMs: 5000 })),
+    (rng) => withClaps(rng, S.heart({ ...realism(rng), holdMs: 1000 })),                           // 比心时有声音
+    (rng) => withClaps(rng, S.stir({ ...realism(rng), loops: 2 })),                                // 搅拌时有声音
+    (rng) => S.snap({ ...realism(rng), donePose: 'snapReady', snap: false, withAudio: false })      // 一直捏着
   ],
   F5: [
     (rng) => { const r = realism(rng); return S.heart({ ...r, gap: r.size * rng.range(0.8, 2.5), holdMs: 1000 }); }, // 指尖没碰上
@@ -99,13 +123,24 @@ const NEG = {
   ]
 };
 
-const TYPE = { F1: 'lights:toggle', F2: 'snow:toggle', F3: 'circle:loop', F5: 'heart' };
+/** 在一段画面里随机加几声「啪」（拍手、敲键盘、别人打响指） */
+function withClaps(rng, frames) {
+  const t0 = frames[0]?.t ?? 0, t1 = frames.at(-1)?.t ?? 1000;
+  const audio = Array.from({ length: rng.int(2, 6) }, () => ({ t: rng.range(t0, t1), strength: rng.range(15, 200) })).sort((a, b) => a.t - b.t);
+  return { frames, audio };
+}
+
+const TYPE = { F1: 'lights:toggle', F2: 'snow:toggle', F3: 'circle:loop', F5: 'heart', SNAP: 'lights:toggle' };
+// F1 和打响指发出同一个事件（都是开关灯），互相不算串扰
+const SAME_EVENT = { F1: ['SNAP'], SNAP: ['F1'] };
 const results = {};
 
-function run(frames) {
+/** 生成器可以返回帧数组，或 { frames, audio, audioLagMs } */
+function run(seq) {
   const engine = createGestureEngine();
   const counts = {};
-  for (const f of frames) for (const e of engine.processFrame(f)) counts[e.type] = (counts[e.type] ?? 0) + 1;
+  const { frames, audio = [], audioLagMs = 0 } = Array.isArray(seq) ? { frames: seq } : seq;
+  for (const e of S.runEngine(engine, frames, audio, { audioLagMs })) counts[e.type] = (counts[e.type] ?? 0) + 1;
   return counts;
 }
 
@@ -115,8 +150,8 @@ for (const [g, type] of Object.entries(TYPE)) {
     let hit = 0, duplicates = 0, tpEvents = 0, fpEvents = 0;
     const misses = [];
     for (let i = 0; i < N; i++) {
-      const { frames, expect } = POS[g](rng);
-      const c = run(frames)[type] ?? 0;
+      const { expect, ...seq } = POS[g](rng);
+      const c = run(seq)[type] ?? 0;
       if (c === expect) hit++; else misses.push({ i, expect, got: c });
       duplicates += Math.max(0, c - expect);
       tpEvents += Math.min(c, expect);
@@ -130,9 +165,10 @@ for (const [g, type] of Object.entries(TYPE)) {
       const c = run(frames)[type] ?? 0;
       negN++; if (c > 0) { fpTrials++; fpEvents += c; }
     }
-    for (const other of Object.keys(TYPE).filter((k) => k !== g)) {
+    for (const other of Object.keys(TYPE).filter((k) => k !== g && !(SAME_EVENT[g] ?? []).includes(k))) {
       for (let i = 0; i < 10; i++) {
-        const c = run(POS[other](rng).frames)[type] ?? 0;
+        const { expect: _e, ...seq } = POS[other](rng);
+        const c = run(seq)[type] ?? 0;
         negN++; if (c > 0) { fpTrials++; fpEvents += c; }
       }
     }

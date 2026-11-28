@@ -70,7 +70,7 @@ for (const [name, errName] of [['denied', 'NotAllowedError'], ['missing device',
     await press(page, 'o');
     await press(page, 'h');
     const s = await state(page);
-    expect(s).toMatchObject({ lightsOn: true, snowing: true, garlandLoops: 1 });
+    expect(s).toMatchObject({ lightsOn: true, snowing: true, garlandLoops: 6 });
     expect(s.heartCount).toBeGreaterThan(0);
     expect(errors, errors.join('\n')).toEqual([]);
   });

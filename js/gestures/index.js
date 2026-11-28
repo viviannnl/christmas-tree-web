@@ -1,11 +1,12 @@
-// 手势引擎：把一帧手部数据交给 4 个检测器，汇总它们发出的事件。
+// 手势引擎：把一帧手部数据（和麦克风听到的「啪」）交给 5 个检测器，汇总它们发出的事件。
 // 也负责把 MediaPipe 的原始坐标转换成「镜像坐标」（全应用只在这里镜像一次）。
 
 import { CONFIG } from '../config.js';
 import { createDetector as lightSwitch } from './lightSwitch.js';
 import { createDetector as snow } from './snow.js';
-import { createDetector as circle } from './circle.js';
+import { createDetector as stir } from './stir.js';
 import { createDetector as heart } from './heart.js';
+import { createDetector as snap } from './snap.js';
 
 /**
  * 原始帧（MediaPipe 坐标，没有镜像）→ 手势帧（镜像坐标：x 向右 = 用户自己的右边）。
@@ -28,8 +29,21 @@ export function toGestureFrame(raw) {
 }
 
 export function createGestureEngine(config = CONFIG.gestures) {
-  const detectors = [lightSwitch(config), snow(config), circle(config), heart(config)];
+  const detectors = [lightSwitch(config), snow(config), stir(config), heart(config), snap(config)];
   let lastT = -Infinity;
+  // 「开关灯」有两种手势（握拳→张手、打响指），1 秒内只认第一个，避免一个动作同时被两种手势认出来、开了又关
+  const EXCLUSIVE = new Set(['lights:toggle']);
+  const lastByType = new Map();
+
+  function dedupe(events) {
+    return events.filter((e) => {
+      if (!EXCLUSIVE.has(e.type)) return true;
+      const prev = lastByType.get(e.type);
+      if (prev !== undefined && Math.abs(e.timestamp - prev) < config.eventCooldownMs) return false;
+      lastByType.set(e.type, e.timestamp);
+      return true;
+    });
+  }
 
   /** 输入手势帧（已镜像），返回事件数组 */
   function processFrame(frame) {
@@ -40,10 +54,20 @@ export function createGestureEngine(config = CONFIG.gestures) {
     for (const d of detectors) {
       try { out.push(...d.processFrame(frame)); } catch (err) { console.error('[gestures] detector failed', err); }
     }
-    return out;
+    return dedupe(out);
   }
 
-  function reset() { lastT = -Infinity; for (const d of detectors) d.reset(); }
+  /** 麦克风听到的「啪」（时间已经换算成摄像头帧的时钟） */
+  function processAudio(onset) {
+    const out = [];
+    for (const d of detectors) {
+      if (!d.processAudio) continue;
+      try { out.push(...d.processAudio(onset)); } catch (err) { console.error('[gestures] detector failed', err); }
+    }
+    return dedupe(out);
+  }
 
-  return { processFrame, reset };
+  function reset() { lastT = -Infinity; lastByType.clear(); for (const d of detectors) d.reset(); }
+
+  return { processFrame, processAudio, reset };
 }

@@ -2,7 +2,7 @@
 // 计时从「最后一次看到握拳」开始，所以握拳多久都可以，关键是松开得要快。
 
 import { CONFIG } from '../config.js';
-import { validHands, isGesture } from './util.js';
+import { validHands, isGesture, isFistShape, isOpenShape } from './util.js';
 
 export function createDetector(config = CONFIG.gestures) {
   const window_ = config.fistToOpenWindowMs;
@@ -29,8 +29,9 @@ export function createDetector(config = CONFIG.gestures) {
     }
     missingSince = null;
 
-    const fist = hands.find((h) => isGesture(h, 'Closed_Fist', minScore));
-    const open = hands.find((h) => isGesture(h, 'Open_Palm', minScore));
+    // 分类标签 + 几何形状都对才算（避免「食指朝下搅拌」被误标成拳头、比心被误标成张手时串成开关灯）
+    const fist = hands.find((h) => isGesture(h, 'Closed_Fist', minScore) && isFistShape(h.landmarks));
+    const open = hands.find((h) => isGesture(h, 'Open_Palm', minScore) && isOpenShape(h.landmarks));
 
     if (fist) { fistT = t; fistScore = fist.score; return []; }
     if (fistT !== null && t - fistT > window_) fistT = null; // 超时作废

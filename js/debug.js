@@ -9,26 +9,33 @@ const BONES = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [
   [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [17, 18], [18, 19], [19, 20], [0, 17]];
 
 export function createRecorder() {
-  let frames = null, t0 = 0, startedAt = null;
+  let frames = null, audio = null, t0 = 0, startedAt = null;
   return {
     get recording() { return frames !== null; },
     get length() { return frames?.length ?? 0; },
-    start() { frames = []; startedAt = new Date(); t0 = null; },
+    start() { frames = []; audio = []; startedAt = new Date(); t0 = null; },
     capture(raw) {
       if (!frames) return;
       if (t0 === null) t0 = raw.t;
       // 深拷贝，保留原始时间（相对开始时刻）、关键点、左右手、手势、可信度
       frames.push({ t: Math.round((raw.t - t0) * 10) / 10, hands: raw.hands.map((h) => ({ ...h, landmarks: h.landmarks.map((p) => ({ x: p.x, y: p.y, z: p.z })) })) });
     },
+    /** 麦克风听到的「啪」（时间已经是摄像头帧的时钟），回放时会和帧一起按时间送进去 */
+    captureAudio(onset) {
+      if (!frames || t0 === null) return;
+      audio.push({ t: Math.round((onset.t - t0) * 10) / 10, strength: Math.round(onset.strength * 10) / 10 });
+    },
     stop(meta = {}) {
       const fr = frames ?? [];
-      frames = null;
+      const au = audio ?? [];
+      frames = null; audio = null;
       const dur = fr.length > 1 ? fr[fr.length - 1].t - fr[0].t : 0;
       return {
         version: 1,
         metadata: { recordedAt: (startedAt ?? new Date()).toISOString(), frameRate: dur > 0 ? Math.round(((fr.length - 1) * 1000) / dur) : 0,
           startTime: t0, coordinateSpace: 'raw-mediapipe', ...meta },
-        frames: fr
+        frames: fr,
+        audio: au
       };
     }
   };
@@ -86,6 +93,7 @@ export function createDebug({ root, overlay, store, bus, getPerformance, getCame
       `<b>DEBUG</b>  render <span class="${p.fps < 50 ? 'warn' : ''}">${p.fps.toFixed(0)} fps</span>` +
         `  recog <span class="${cam.status === 'running' && recFps < cfg.camera.minRecognitionFPS ? 'warn' : ''}">${recFps.toFixed(0)} fps</span>`,
       `input: ${cam.mode} · ${cam.status}${cam.delegate ? ` · ${cam.delegate}` : ''}${cam.mode === 'replay' ? ` · ${cam.frame}/${cam.totalFrames}${cam.paused ? ' · paused' : ''} · ${cam.speed}x` : ''}`,
+      `mic: ${cam.mic ? `${cam.mic.status} · snaps heard ${cam.mic.onsets} · level ${(cam.mic.level * 1e4).toFixed(1)} / floor ${(cam.mic.floor * 1e4).toFixed(1)}` : '—'}`,
       `hands: ${hands.length ? hands.map((h) => `${h.gesture} ${(h.score * 100).toFixed(0)}%`).join(' | ') : '—'}`,
       `lights ${s.lightsOn ? 'ON' : 'off'} · snow ${s.snowing ? 'ON' : 'off'} (${(s.snowAccumulation * 100).toFixed(0)}%) · garland ${s.garlandLoops}/6 ${s.garlandColor} · hearts ${s.heartCount}`,
       `snow particles ${p.snowParticles} · draw calls ${p.renderer.calls} · geo ${p.renderer.geometries} · tex ${p.renderer.textures}`,
@@ -109,5 +117,5 @@ export function createDebug({ root, overlay, store, bus, getPerformance, getCame
   function reset() { ctx?.clearRect(0, 0, overlay.width, overlay.height); lastFrame = null; }
   function dispose() { clearInterval(timer); panel.remove(); }
 
-  return { start, drawHands, capture: (raw) => recorder.capture(raw), toggleRecording, reset, dispose, get recording() { return recorder.recording; } };
+  return { start, drawHands, capture: (raw) => recorder.capture(raw), captureAudio: (o) => recorder.captureAudio(o), toggleRecording, reset, dispose, get recording() { return recorder.recording; } };
 }

@@ -28,9 +28,9 @@ test('state: lights and snow toggle', () => {
   assert.equal(s.snowing, true);
 });
 
-test('state: garland grows to 6 loops then alternates colours', () => {
+test('state: one stir wraps the whole garland (6 loops), later stirs alternate colours', () => {
   let s = initialState();
-  for (let i = 0; i < 6; i++) s = reduce(s, ev('circle:loop'));
+  s = reduce(s, ev('circle:loop'));
   assert.equal(s.garlandLoops, 6);
   assert.equal(s.garlandColor, 'warm');
   s = reduce(s, ev('circle:loop'));

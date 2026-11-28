@@ -45,8 +45,10 @@ npm run test:stability   # 5 分钟稳定性测试（单独跑）
 
 ```
 摄像头 camera.js / 回放 replay.js   → 原始帧（MediaPipe 坐标，不镜像）
+麦克风 mic.js + audio/snapWorklet.js → 「啪」的时间（换算成帧的时钟；回放文件里是 audio[]）
   → gestures/index.js toGestureFrame（镜像 x = 1 - x，全应用只做这一次）
-  → gestures/*.js 4 个纯逻辑检测器（lightSwitch / snow / circle / heart，不碰 DOM/Three/摄像头）
+  → gestures/*.js 5 个纯逻辑检测器（lightSwitch / snap / snow / stir / heart，不碰 DOM/Three/摄像头）
+     engine.processFrame(帧) / engine.processAudio(啪)；lights:toggle 1 秒内只认一次（握拳和响指不会重复开关）
   → events.js 事件总线（键盘 L/S/O/H 也从这里进）
   → state.js（第一个监听者，先更新状态）→ effects/*.js 特效、sound.js、hints.js
 ```
@@ -61,12 +63,21 @@ npm run test:stability   # 5 分钟稳定性测试（单独跑）
 - [x] 导出 christmas_tree.glb（Blender 5.3，23 个物体，2.0 MB；导出时有 use_nodes 将在 6.0 移除的提示，合成器光晕在 5.x 会被跳过，不影响网页）
 - [x] 网页预览，调好了亮度、辉光、礼物位置和镜头
 - [x] 第一阶段手势互动：F1 开关灯、F2 下雪、F3 灯串、F5 比心爱心；调试面板、录制、回放；完整自动化测试（`npm test` 全部通过）
-- [ ] 用真摄像头按 README / PLAN.md 第 18 节的清单手动验收
-- [ ] 录几段真人手势放进 `tests/fixtures/`（目前为空，那组测试是 SKIPPED）
+- [x] 按用户要求改版（2026-11-28）：F3 改成「食指朝下搅拌」（stir.js，用手掌大小 + 上下起伏推断前后）；灯带改成光点螺旋 + 闪粉 + 漂浮光斑 + 地面光圈；下雪改成夜景（深蓝背景、景深雪花、前景散景、树枝积雪团、雪堆）
+- [x] 打响指开关灯（2026-11-28）：麦克风「啪」（高通 + 瞬态 + 短促）+ 摄像头「拇指中指捏住 → 分开」，时间对上才触发；握拳→张手也保留
+- [x] F3 改成「手不动、只动手指」搅拌（2026-11-28）：只看指尖相对食指根，深度用 MediaPipe z + 上下起伏，按和左右速度的相关性加权
+- [x] 转镜头：鼠标拖动 + 方向键；自己转时暂停自动旋转 4 秒
+- [x] 搅拌改成「一次搅拌 = 一次触发」（stir.rearmMs，停 0.8 秒才算新的一次）：第一次 → 灯串一圈一圈自动绕满 6 圈（每圈 garlandGrowMs）；之后 → 切换颜色。打响指和转镜头用户已实测可用
+- [ ] 用真摄像头按 README / PLAN.md 第 18 节的清单手动验收（尤其是搅拌和打响指）
+- [x] 第一段真人录制 `tests/fixtures/stir_valid_01.json`：发现原来的「累计 360°」搅拌算法认不出真人（前后信号乱、搅得快、每帧位移大），
+      改成「指尖相对指根左右摆过中线 2 次 + 最近一整个来回的相位像转圈」；真人数据约 0.9 秒触发
+- [ ] 再录几段真人手势放进 `tests/fixtures/`（尤其是不该触发的 noise_*）
 - [ ] 第二阶段：F4 空中画星星装饰（见 PLAN.md 第 12 节；预留了 T 键、star:drawn 事件、starCount）
 
 ## 已知问题
-- 准确率只在合成数据上验证过，真人数据还没测
+- 准确率只在合成数据上验证过，真人数据还没测（打响指的声音也是合成的）
+- 麦克风在摄像头 running 之后才请求；有的浏览器要先点一下页面音频才会启动（mic: waiting-click）
 - 第一次打开需要联网（CDN + 约 8 MB 模型）
 - 无头 Chromium 的帧率和真机不同，E2E 不检查 ≥ 50 FPS 硬指标
+- 浏览器会缓存 js 模块：改代码后 Cmd+Shift+R；截图验证用 `node scripts/shot.mjs 输出.png "l 900 s 16000"`（全新浏览器、假摄像头）
 - MediaPipe 会用 console.error 打印 `INFO: Created TensorFlow Lite XNNPACK delegate`，这是普通信息不是错误

@@ -52,12 +52,27 @@ export function createScene(container) {
 
   // ---------- 相机和鼠标控制 ----------
   const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.05, 100);
+  scene.add(camera); // 相机放进场景，挂在相机上的东西（前景/背景的散景雪花）才会被渲染
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
   controls.autoRotate = true;          // 自动慢慢旋转；拖动鼠标可以自己转
   controls.autoRotateSpeed = 0.6;
-  controls.maxPolarAngle = Math.PI * 0.55;
+  controls.maxPolarAngle = Math.PI * 0.55; // 最低：稍微从下往上看（默认视角就在这附近）
+  controls.minPolarAngle = Math.PI * 0.12; // 最高：不要转到正上方往下看
   let homeView = null;
+
+  // 键盘方向键转镜头：dTheta 左右（弧度），dPhi 上下（弧度，正 = 往下转）
+  const _off = new THREE.Vector3(), _sph = new THREE.Spherical();
+  function orbit(dTheta, dPhi) {
+    _off.copy(camera.position).sub(controls.target);
+    _sph.setFromVector3(_off);
+    _sph.theta += dTheta;
+    _sph.phi = THREE.MathUtils.clamp(_sph.phi + dPhi, controls.minPolarAngle, controls.maxPolarAngle);
+    _sph.makeSafe();
+    _off.setFromSpherical(_sph);
+    camera.position.copy(controls.target).add(_off);
+    camera.lookAt(controls.target);
+  }
 
   // ---------- 辉光（Bloom）：让灯泡、星星、灯串、爱心发光 ----------
   const composer = new EffectComposer(renderer);
@@ -125,7 +140,8 @@ export function createScene(container) {
 
         resolve({
           model, box, bulbs, branches,
-          bulbCenters: bulbs ? meshComponentCenters(bulbs) : [],
+          bulbCenters: bulbs ? meshComponents(bulbs).map(centroid) : [],
+          tufts: branches ? meshComponents(branches).map(tuftInfo) : [],
           profile: treeProfile(model)
         });
       }, undefined, reject);
@@ -158,7 +174,7 @@ export function createScene(container) {
     renderer.domElement.remove();
   }
 
-  return { THREE, renderer, scene, camera, controls, composer, bloom, treeGlow, load, render, resetView, dispose };
+  return { THREE, renderer, scene, camera, controls, composer, bloom, treeGlow, load, render, resetView, orbit, dispose };
 }
 
 /** 释放一个物体树下所有几何体、材质、贴图 */
@@ -173,8 +189,8 @@ export function disposeObject(root) {
   });
 }
 
-/** 把一个由很多小球合并成的网格拆开，算出每个小球的中心（世界坐标）。用并查集找连通的顶点 */
-function meshComponentCenters(mesh) {
+/** 把一个由很多小物体合并成的网格拆开，返回每个小物体的顶点（世界坐标）。用并查集找连通的顶点 */
+function meshComponents(mesh) {
   const g = mesh.geometry;
   const pos = g.attributes.position;
   const n = pos.count;
@@ -185,17 +201,43 @@ function meshComponentCenters(mesh) {
     const a = find(idx[i]), b = find(idx[i + 1]), c = find(idx[i + 2]);
     parent[b] = a; parent[find(c)] = a;
   }
-  const sums = new Map();
-  const v = new THREE.Vector3();
+  // 平面着色导出的网格，每个面的顶点是分开的（位置相同但不共享）：位置相同的顶点也要连起来
+  const weld = new Map();
+  for (let i = 0; i < n; i++) {
+    const key = `${Math.round(pos.getX(i) * 1e4)},${Math.round(pos.getY(i) * 1e4)},${Math.round(pos.getZ(i) * 1e4)}`;
+    const j = weld.get(key);
+    if (j === undefined) weld.set(key, i);
+    else { const a = find(i), b = find(j); if (a !== b) parent[a] = b; }
+  }
+  const groups = new Map();
   mesh.updateWorldMatrix(true, false);
   for (let i = 0; i < n; i++) {
     const r = find(i);
-    v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
-    const s = sums.get(r) ?? { x: 0, y: 0, z: 0, k: 0 };
-    s.x += v.x; s.y += v.y; s.z += v.z; s.k++;
-    sums.set(r, s);
+    if (!groups.has(r)) groups.set(r, []);
+    groups.get(r).push(new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld));
   }
-  return [...sums.values()].map((s) => new THREE.Vector3(s.x / s.k, s.y / s.k, s.z / s.k));
+  return [...groups.values()];
+}
+
+function centroid(verts) {
+  const c = new THREE.Vector3();
+  for (const v of verts) c.add(v);
+  return c.divideScalar(verts.length);
+}
+
+/** 一根树枝（小圆锥）：根部、尖端、粗细。尖端 = 离树干最远的顶点，根部 = 最近的那一圈 */
+function tuftInfo(verts) {
+  let tip = verts[0], base = verts[0];
+  const rad = (v) => Math.hypot(v.x, v.z);
+  for (const v of verts) { if (rad(v) > rad(tip)) tip = v; if (rad(v) < rad(base)) base = v; }
+  const baseRing = verts.filter((v) => v.distanceTo(base) < tip.distanceTo(base) * 0.35);
+  const b = centroid(baseRing.length ? baseRing : [base]);
+  const axis = tip.clone().sub(b);
+  const len = axis.length();
+  axis.normalize();
+  let thick = 0;
+  for (const v of baseRing) thick = Math.max(thick, v.clone().sub(b).sub(axis.clone().multiplyScalar(v.clone().sub(b).dot(axis))).length());
+  return { base: b, tip: tip.clone(), axis, length: len, thickness: Math.max(0.02, thick) };
 }
 
 /**

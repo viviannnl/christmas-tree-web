@@ -1,8 +1,8 @@
 // 入口：把所有模块接起来。
 //
-//   摄像头 / 回放（原始帧）
-//        ↓ toGestureFrame（镜像，只做一次）
-//   手势检测（4 个纯逻辑检测器）
+//   摄像头 / 回放（原始帧）        麦克风（「啪」的时间，换算成帧的时钟）
+//        ↓ toGestureFrame（镜像，只做一次）   ↓
+//   手势检测（5 个纯逻辑检测器，打响指要同时用到画面和声音）
 //        ↓ 事件
 //   事件总线  ←  键盘（L/S/O/H）
 //        ↓
@@ -17,6 +17,7 @@ import { createLifecycle } from './lifecycle.js';
 import { createScene } from './scene.js';
 import { createCameraInput } from './camera.js';
 import { createReplayInput } from './replay.js';
+import { createMicInput } from './mic.js';
 import { createCameraPanel } from './cameraPanel.js';
 import { createSound } from './sound.js';
 import { createHints } from './hints.js';
@@ -42,14 +43,26 @@ const loading = document.getElementById('loading');
 
 // ---------- 3D 场景 + 渲染循环（和手势识别互相独立） ----------
 const view = createScene(document.body);
-if (STILL) view.controls.autoRotate = false;
 const effects = [];
+// 转镜头：鼠标拖动（上下左右）、滚轮缩放、键盘方向键。自己转的时候先停下自动旋转，松手 4 秒后再继续
+const AUTO_ROTATE_RESUME_MS = 4000;
+const heldArrows = new Set();
+let autoRotatePausedUntil = 0;
+view.controls.addEventListener('start', () => { autoRotatePausedUntil = Infinity; });
+view.controls.addEventListener('end', () => { autoRotatePausedUntil = performance.now() + AUTO_ROTATE_RESUME_MS; });
 let ready = false;
 let fps = 0, frames = 0, fpsWindow = performance.now(), lastTick = performance.now();
 
 view.renderer.setAnimationLoop((now) => {
   const dt = Math.min(0.1, (now - lastTick) / 1000);
   lastTick = now;
+  if (heldArrows.size) {
+    const step = 1.3 * dt; // 每秒约 75°
+    const has = (k) => (heldArrows.has(k) ? 1 : 0);
+    view.orbit((has('arrowleft') - has('arrowright')) * step, (has('arrowdown') - has('arrowup')) * step);
+    autoRotatePausedUntil = now + AUTO_ROTATE_RESUME_MS;
+  }
+  view.controls.autoRotate = !STILL && now >= autoRotatePausedUntil;
   view.controls.update();
   for (const e of effects) e.update(dt);
   view.render();
@@ -69,41 +82,71 @@ let debug = null;
 
 // ---------- 手势输入：回放优先，其次摄像头 ----------
 const engine = createGestureEngine();
-let input;
+let input, mic = null;
+let frameClockOffset = null;   // performance.now() - 帧时间：把麦克风的时间换算成摄像头帧的时钟
+let lastOwnSoundAt = -Infinity; // 网页自己最后一次播放音效的时间（麦克风会听到它，要忽略）
+
+function emitAll(events, source) {
+  for (const e of events) bus.emit(e.type, { timestamp: e.timestamp, confidence: e.confidence, source });
+}
 
 function onRawFrame(raw) {
+  if (!REPLAY) frameClockOffset = performance.now() - raw.t;
   debug?.capture(raw);
   const frame = toGestureFrame(raw);
   if (!frame) return;
   debug?.drawHands(frame);
   if (!ready) return;
-  const source = REPLAY ? 'replay' : 'gesture';
-  for (const e of engine.processFrame(frame)) bus.emit(e.type, { timestamp: e.timestamp, confidence: e.confidence, source });
+  emitAll(engine.processFrame(frame), REPLAY ? 'replay' : 'gesture');
+}
+
+/** 一声「啪」（t 是摄像头帧的时钟） */
+function onAudioOnset(onset) {
+  debug?.captureAudio(onset);
+  if (!ready) return;
+  emitAll(engine.processAudio(onset), REPLAY ? 'replay' : 'gesture');
 }
 
 if (REPLAY) {
   input = createReplayInput({
-    url: REPLAY, speed: SPEED, onRawFrame,
+    url: REPLAY, speed: SPEED, onRawFrame, onAudio: onAudioOnset,
     onStatus: (s) => panel.setStatus(s),
     onFinished: () => engine.reset()
   });
 } else {
   input = createCameraInput({ video: panel.video, onRawFrame, onStatus: (s) => panel.setStatus(s) });
+  mic = createMicInput({
+    onOnset: ({ perfT, strength }) => {
+      const sinceOwn = perfT - lastOwnSoundAt;
+      if (sinceOwn > -50 && sinceOwn < CONFIG.audio.ignoreOwnSoundMs) return; // 是自己的音效
+      if (frameClockOffset === null) return; // 还没有摄像头画面，打响指需要画面配合
+      onAudioOnset({ t: perfT - frameClockOffset, strength });
+    }
+  });
 }
+const play = (...args) => { lastOwnSoundAt = performance.now(); sound.play(...args); };
 
 // ---------- 事件反馈：文字 + 声音 ----------
 let prevLoops = 0;
+let chimeTimers = [];
 const feedback = {
-  'lights:toggle': () => { const on = store.get('lightsOn'); hints.flash(on ? 'Lights On!' : 'Lights Off'); sound.play('pop', on); },
+  'lights:toggle': () => { const on = store.get('lightsOn'); hints.flash(on ? 'Lights On!' : 'Lights Off'); play('pop', on); },
   'snow:toggle': () => hints.flash(store.get('snowing') ? 'Let It Snow!' : 'Snow Stops'),
   'circle:loop': () => {
     const loops = store.get('garlandLoops');
-    if (loops > prevLoops) hints.flash(loops === CONFIG.effects.maxGarlandLoops ? 'Garland Complete!' : 'Garland!');
-    else hints.flash(store.get('garlandColor') === 'rainbow' ? 'Rainbow Lights!' : 'Warm Glow');
+    if (loops > prevLoops) {
+      // 灯串一圈一圈绕上去：每绕一圈响一声铃，绕满时显示 Garland Complete!
+      hints.flash('Garland!');
+      const n = loops - prevLoops, step = CONFIG.effects.garlandGrowMs;
+      for (let i = 0; i < n; i++) chimeTimers.push(setTimeout(() => play('chime'), i * step));
+      chimeTimers.push(setTimeout(() => hints.flash('Garland Complete!'), n * step));
+    } else {
+      hints.flash(store.get('garlandColor') === 'rainbow' ? 'Rainbow Lights!' : 'Warm Glow');
+      play('chime');
+    }
     prevLoops = loops;
-    sound.play('chime');
   },
-  heart: () => { hints.flash('Sending Love!'); sound.play('love'); }
+  heart: () => { hints.flash('Sending Love!'); play('love'); }
 };
 const feedbackUnsubs = Object.entries(feedback).map(([type, fn]) => bus.on(type, fn));
 
@@ -112,6 +155,7 @@ const KEY_EVENTS = { l: 'lights:toggle', s: 'snow:toggle', o: 'circle:loop', h: 
 function onKey(e) {
   if (e.metaKey || e.ctrlKey || e.altKey) return; // 不抢浏览器快捷键（比如 Cmd+R 刷新）
   const k = e.key.toLowerCase();
+  if (k.startsWith('arrow')) { heldArrows.add(k); e.preventDefault(); return; }
   if (k === 'r' && e.shiftKey) {
     if (DEBUG && debug && !REPLAY) debug.toggleRecording({ videoWidth: panel.video.videoWidth, videoHeight: panel.video.videoHeight });
     return;
@@ -123,7 +167,11 @@ function onKey(e) {
   // 'T' 预留给第二阶段（空中画星星），第一阶段不使用
   if (KEY_EVENTS[k] && ready) bus.emit(KEY_EVENTS[k], { source: 'keyboard', confidence: 1 });
 }
+function onKeyUp(e) { heldArrows.delete(e.key.toLowerCase()); }
+function onBlur() { heldArrows.clear(); }
 addEventListener('keydown', onKey);
+addEventListener('keyup', onKeyUp);
+addEventListener('blur', onBlur);
 
 // ---------- 只读测试接口 ----------
 function getPerformance() {
@@ -135,6 +183,7 @@ function getPerformance() {
     renderer: { geometries: info.memory.geometries, textures: info.memory.textures, calls: info.render.calls, triangles: info.render.triangles, programs: info.programs?.length ?? 0 },
     heapMB: performance.memory ? Math.round((performance.memory.usedJSHeapSize / 1048576) * 10) / 10 : null,
     snowParticles: stat('snow').particles ?? 0,
+    snow: stat('snow'),
     maxSnowParticles: CONFIG.effects.maxSnowParticles,
     hearts: stat('hearts').active ?? 0,
     garland: stat('garland'),
@@ -144,7 +193,7 @@ function getPerformance() {
   };
 }
 function countObjects(root) { let n = 0; root.traverse(() => n++); return n; }
-function getCameraStatus() { return { ...input.getStatus(), panelVisible: panel.visible }; }
+function getCameraStatus() { return { ...input.getStatus(), panelVisible: panel.visible, mic: mic?.getStatus() ?? null }; }
 
 window.__app = Object.freeze({
   getState: () => store.getState(),
@@ -156,22 +205,27 @@ window.__app = Object.freeze({
 });
 
 // ---------- 生命周期 ----------
-lifecycle.register('store', { reset: () => { store.reset(); prevLoops = 0; }, dispose: () => store.detach() });
+const clearChimes = () => { chimeTimers.forEach(clearTimeout); chimeTimers = []; };
+lifecycle.register('store', { reset: () => { store.reset(); prevLoops = 0; clearChimes(); }, dispose: () => store.detach() });
 lifecycle.register('bus', { reset: () => bus.clearHistory(), dispose: () => bus.clear() });
 lifecycle.register('gestures', { reset: () => engine.reset() });
 lifecycle.register('ui', {
   start: () => hints.start(),
   reset: () => { hints.reset(); debug?.reset(); sound.reset(); },
-  dispose: () => { feedbackUnsubs.forEach((u) => u()); hints.dispose(); panel.dispose(); debug?.dispose(); sound.dispose(); removeEventListener('keydown', onKey); }
+  dispose: () => { clearChimes(); feedbackUnsubs.forEach((u) => u()); hints.dispose(); panel.dispose(); debug?.dispose(); sound.dispose(); removeEventListener('keydown', onKey); removeEventListener('keyup', onKeyUp); removeEventListener('blur', onBlur); }
 });
 if (DEBUG) {
   debug = createDebug({ root: ui, overlay: panel.overlay, store, bus, getPerformance, getCameraStatus });
   lifecycle.register('debug', { start: () => debug.start() });
 }
-lifecycle.register('scene', { reset: () => view.resetView(), dispose: () => view.dispose() });
+lifecycle.register('scene', { reset: () => { view.resetView(); heldArrows.clear(); autoRotatePausedUntil = 0; }, dispose: () => view.dispose() });
 // 摄像头在后台启动：等待用户授权时不能挡住其他模块。
 // 回放要等圣诞树加载好再开始，否则开头的帧会被丢掉。
-lifecycle.register('input', { start: () => { if (!REPLAY) input.start(); }, dispose: () => input.dispose() });
+// 麦克风在摄像头准备好之后再请求（打响指需要两者配合；没有摄像头就不用麦克风）
+lifecycle.register('input', {
+  start: () => { if (!REPLAY) input.start().then(() => { if (input.getStatus().status === 'running') mic?.start(); }); },
+  dispose: () => { input.dispose(); mic?.dispose(); }
+});
 lifecycle.start();
 addEventListener('pagehide', () => lifecycle.dispose());
 
@@ -180,7 +234,7 @@ view.load().then((tree) => {
   const ctx = { scene: view.scene, camera: view.camera, renderer: view.renderer, bus, store, profile: tree.profile };
   const parts = [
     ['lights', createLights({ ...ctx, bulbsMesh: tree.bulbs, bulbCenters: tree.bulbCenters, treeGlow: view.treeGlow })],
-    ['snow', createSnowfall({ ...ctx, branches: tree.branches })],
+    ['snow', createSnowfall({ ...ctx, branches: tree.branches, tufts: tree.tufts })],
     ['garland', createGarland(ctx)],
     ['hearts', createHearts(ctx)]
   ];

@@ -56,13 +56,24 @@ function posePoints(pose) {
     if (pose === 'pointing') { p[3] = [-0.45, -0.6]; p[4] = [-0.22, -0.72]; }
     return p;
   }
+  if (pose === 'snapReady') { // 准备打响指：拇指尖顶住中指尖，中指伸在前面（不是握拳），无名指、小指弯着
+    for (const m of [13, 17]) curl(p, m);
+    p[2] = [-0.55, -0.45]; p[3] = [-0.6, -0.85]; p[4] = [-0.46, -1.24];
+    p[10] = [-0.1, -1.38]; p[11] = [-0.3, -1.45]; p[12] = [-0.44, -1.3];
+    return p;
+  }
+  if (pose === 'snapDone') { // 刚打完响指：中指拍进掌心，拇指甩向前方
+    for (const m of [9, 13, 17]) curl(p, m);
+    p[3] = [-0.75, -0.95]; p[4] = [-0.8, -1.3];
+    return p;
+  }
   if (pose === 'half') { // 半张开（握拳和张手之间的过渡）
     return OPEN.map(([x, y], i) => (i === 0 ? [x, y] : [x * 0.85, y * 0.75]));
   }
   throw new Error(`unknown pose ${pose}`);
 }
 
-const GESTURE_OF = { open: 'Open_Palm', fist: 'Closed_Fist', pointing: 'Pointing_Up', half: 'None', heartSide: 'None' };
+const GESTURE_OF = { open: 'Open_Palm', fist: 'Closed_Fist', pointing: 'Pointing_Up', half: 'None', heartSide: 'None', snapReady: 'None', snapDone: 'None' };
 
 /**
  * 生成一只手。x,y：手腕位置（归一化）；size：手掌尺寸（归一化，常见 0.07~0.15）；
@@ -198,7 +209,67 @@ export function circle(o = {}) {
   ]);
 }
 
-/** 一只手（屏幕左侧，side=-1 / 右侧 side=1）摆成比心的一半 */
+/**
+ * F3（新）：食指朝下「搅拌」。指尖在水平面上转圈，摄像头从正面看到的是：
+ *   x 左右摆动（半径 radius）；y 只有一点点起伏（透视，ky = 0~0.5，相机在上方为正）；
+ *   手的大小随远近变化（ks = 0~0.3，靠近镜头时变大）。
+ * ky=0 且 ks=0 就是纯粹的左右晃动（反例）。
+ * pose 默认 'pointing'，angle 默认 π（手指朝下）。
+ */
+/**
+ * F3 搅拌：手基本不动，朝下的食指画一个小圆锥（指尖在水平面上转圈）。
+ *  tilt：手指偏离竖直的角度（弧度，圆锥的半角）；elev：相机仰俯（正 = 相机在手上方，近处的指尖在画面里偏下）；
+ *  zScale：MediaPipe 深度 z 对前后的响应程度（0 = 完全没有深度信号）；zNoise：深度的额外噪声；
+ *  follow：手跟着手指一起晃的比例（真人很难让手完全不动）；
+ *  mode：'cone' 正常搅拌 / 'wiggle' 只是左右摆手指 / 'nod' 只是前后点手指 / 'arm' 整只手画圈、手指不动
+ */
+export function stir(o = {}) {
+  const c = common({ angle: Math.PI, ...o });
+  const loops = o.loops ?? 1, loopMs = o.loopMs ?? 1000, dirn = o.direction ?? 1;
+  const tilt = o.tilt ?? 0.5, elev = o.elev ?? 0.3, zScale = o.zScale ?? 1, zNoise = o.zNoise ?? 0.004;
+  const follow = o.follow ?? 0.1, mode = o.mode ?? 'cone', armRadius = o.armRadius ?? 0.08;
+  const wx = o.cx ?? 0.5, wy = o.cy ?? 0.45;   // 手腕位置（手指朝下，所以手腕在上面）
+  const a0 = o.startAngle ?? c.rng.range(0, Math.PI * 2);
+  const pose = o.pose ?? 'pointing';
+  const labels = o.labels ?? [['None', 0.7], ['Closed_Fist', 0.15], ['Pointing_Up', 0.15]];
+  const label = () => { let r = c.rng(); for (const [g, p] of labels) { if ((r -= p) <= 0) return g; } return 'None'; };
+  const SEG = [0.4, 0.65, 0.87];                 // 食指 6/7/8 号点离指根的距离（手掌尺寸）
+  const u = { x: Math.sin(c.angle), y: -Math.cos(c.angle) }; // 手指朝向（画面里）
+  const v = { x: Math.cos(c.angle), y: Math.sin(c.angle) };  // 和手指垂直的横向
+  let tremX = 0, tremY = 0;
+  const handAt = (w) => {
+    const phase = a0 + dirn * w * loops * Math.PI * 2;
+    // 手指方向：沿 u 的分量、横向分量、朝镜头的分量
+    let side, depth;
+    if (mode === 'wiggle') { side = Math.sin(tilt * Math.sin(phase)); depth = 0; }
+    else if (mode === 'nod') { side = 0; depth = Math.sin(tilt * Math.sin(phase)); }
+    else if (mode === 'arm') { side = 0; depth = 0; }
+    else { side = Math.sin(tilt) * Math.cos(phase); depth = Math.sin(tilt) * Math.sin(phase); }
+    const along = Math.sqrt(Math.max(0, 1 - side * side - depth * depth));
+    tremX += c.rng.gauss(0.0015) - tremX * 0.1; tremY += c.rng.gauss(0.0015) - tremY * 0.1;
+    let hx = wx + tremX + follow * side * c.size, hy = wy + tremY;
+    if (mode === 'arm') { hx += armRadius * Math.cos(phase); hy += armRadius * 0.3 * Math.sin(phase); }
+    const hand = makeHand({ ...c, pose, x: hx, y: hy, gesture: label(), score: c.rng.range(0.4, 0.85) });
+    if (pose !== 'pointing') return hand;
+    const m = hand.landmarks[5];
+    // 画面 y：沿手指的分量 * cos(elev)，加上「朝镜头」分量 * sin(elev)（相机在上方时近处偏下）
+    const ix = u.x * along + v.x * side, iy = (u.y * along + v.y * side) * Math.cos(elev) + depth * Math.sin(elev);
+    SEG.forEach((len, k) => {
+      hand.landmarks[6 + k] = {
+        x: m.x + ix * len * c.size + c.rng.gauss(c.noise),
+        y: m.y + iy * len * c.size + c.rng.gauss(c.noise),
+        z: m.z - depth * zScale * len * c.size + c.rng.gauss(zNoise)
+      };
+    });
+    return hand;
+  };
+  return render(c.rng, c, [
+    { ms: o.preMs ?? 250, hands: () => [handAt(0)] },
+    { ms: loopMs * loops, hands: (w) => [handAt(w)] },
+    { ms: o.postMs ?? 300, hands: () => [handAt(1)] }
+  ]);
+}
+
 export function heartHand({ cx, cy, s, side, rng, noise, tilt = 0, gap = 0 }) {
   // 目标：食指尖在心形顶部中间，拇指尖在心形底部中间（gap 让两手的指尖分开）
   const top = { x: cx + side * (0.08 * s + gap / 2), y: cy - 0.9 * s };
@@ -249,6 +320,40 @@ export function twoHands(o = {}) {
       makeHand({ ...c, pose: o.poseB ?? 'open', x: 0.5 + (sep / 2) * s, y: o.y ?? 0.6, size: s, angle: o.angleB ?? -0.2, mirror: true })
     ]
   }]);
+}
+
+/**
+ * 打响指：（可选）放松的手 → 拇指和中指捏住保持 readyMs → 「啪」一下变成 snapDone → 保持 afterMs。
+ * 返回 { frames, audio }：audio 是麦克风听到的「啪」，时间已经是帧的时钟。
+ *  audioOffset：声音时间相对「画面里真正打响的时刻」的偏差（摄像头和麦克风的时钟误差，可正可负）
+ *  withAudio=false：没有声音（没打响）；snap=false：只捏住、不打（但可能有别的声音）
+ */
+export function snap(o = {}) {
+  const c = common(o);
+  const readyMs = o.readyMs ?? 500, afterMs = o.afterMs ?? 400, preMs = o.preMs ?? 300;
+  const prePose = o.prePose ?? 'half', donePose = o.donePose ?? 'snapDone';
+  const hand = (pose) => () => [makeHand({ ...c, pose, gesture: o.label ?? 'None', score: c.rng.range(0.4, 0.9) })];
+  const frames = render(c.rng, c, [
+    { ms: preMs, hands: hand(prePose) },
+    { ms: readyMs, hands: hand('snapReady') },
+    { ms: afterMs, hands: hand(o.snap === false ? 'snapReady' : donePose) }
+  ]);
+  // 「啪」的时刻 = 第一帧 snapDone 之前（两帧之间某一刻）
+  const firstDone = frames.find((f) => f.t >= c.start + preMs + readyMs)?.t ?? c.start + preMs + readyMs;
+  const snapT = firstDone - c.rng.range(0, 1000 / c.fps);
+  const audio = o.withAudio === false ? [] : [{ t: snapT + (o.audioOffset ?? 0), strength: o.strength ?? c.rng.range(15, 200) }];
+  return { frames, audio, snapT };
+}
+
+/** 把帧和「啪」按时间交给手势引擎（和网页里一样：声音和帧交错到达） */
+export function runEngine(engine, frames, audio = [], { audioLagMs = 0 } = {}) {
+  const queue = [
+    ...frames.map((f) => ({ at: f.t, f })),
+    ...audio.map((a) => ({ at: a.t + audioLagMs, a })) // 声音到达的时间可能比它发生的时间晚
+  ].sort((x, y) => x.at - y.at);
+  const events = [];
+  for (const q of queue) events.push(...(q.f ? engine.processFrame(q.f) : engine.processAudio(q.a)));
+  return events;
 }
 
 /** 随机乱动：随机姿势、随机游走，用来测误触发 */
@@ -316,9 +421,10 @@ export function runDetector(detector, frames) {
   return { counts, events };
 }
 
-/** 手势坐标 → 回放文件格式（原始 MediaPipe 坐标，没镜像） */
-export function toRawRecording(frames, meta = {}) {
+/** 手势坐标 → 回放文件格式（原始 MediaPipe 坐标，没镜像）。audio：可选的「啪」 */
+export function toRawRecording(frames, meta = {}, audio = []) {
   return {
+    audio: audio.map((a) => ({ t: Math.round(a.t * 10) / 10, strength: a.strength })),
     version: 1,
     metadata: { recordedAt: new Date(0).toISOString(), frameRate: 30, coordinateSpace: 'raw-mediapipe', synthetic: true, ...meta },
     frames: frames.map((f) => ({

@@ -28,7 +28,8 @@ export function reduce(state, event, cfg = CONFIG) {
       next.snowing = !state.snowing;
       break;
     case 'circle:loop':
-      if (state.garlandLoops < cfg.effects.maxGarlandLoops) next.garlandLoops = state.garlandLoops + 1;
+      // 一次搅拌 → 灯串一圈一圈自动绕满整棵树（动画在 effects/garland.js）；已经绕满时再搅拌 → 切换颜色
+      if (state.garlandLoops < cfg.effects.maxGarlandLoops) next.garlandLoops = cfg.effects.maxGarlandLoops;
       else next.garlandColor = state.garlandColor === 'warm' ? 'rainbow' : 'warm';
       break;
     case 'heart':

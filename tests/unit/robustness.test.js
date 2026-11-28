@@ -31,7 +31,7 @@ test('robust: toGestureFrame mirrors x once and filters invalid hands', () => {
 });
 
 test('robust: missing landmarks on every other frame', () => {
-  const frames = S.circle({ loops: 2, seed: 3 }).map((f, i) => (i % 2 ? { ...f, hands: [{ ...f.hands[0], landmarks: f.hands[0].landmarks.slice(0, 10) }] } : f));
+  const frames = S.stir({ loops: 2, seed: 3 }).map((f, i) => (i % 2 ? { ...f, hands: [{ ...f.hands[0], landmarks: f.hands[0].landmarks.slice(0, 10) }] } : f));
   assert.doesNotThrow(() => all(frames));
 });
 
@@ -45,16 +45,16 @@ test('robust: partial hand visibility (70% of frames) on idle hand emits nothing
   assert.deepEqual(all(S.hold({ pose: 'open', durationMs: 4000, visibility: 0.7, seed: 6 })), []);
 });
 
-test('robust: unstable frame rates 15–60 FPS still recognise a circle', () => {
+test('robust: unstable frame rates 15–60 FPS still recognise a stir', () => {
   for (const fps of [15, 24, 45, 60]) {
-    const ev = all(S.circle({ loops: 2, fps, jitter: 0.35, seed: 7 + fps }));
-    assert.equal(ev.filter((e) => e.type === 'circle:loop').length, 2, `fps ${fps}`);
+    const ev = all(S.stir({ loops: 2, fps, jitter: 0.35, seed: 7 + fps }));
+    assert.equal(ev.filter((e) => e.type === 'circle:loop').length, 1, `fps ${fps}`); // 一次搅拌 = 一次触发
   }
 });
 
 test('robust: slow hand movement emits nothing', () => {
   assert.deepEqual(all(S.swipe({ dy: 0.5, durationMs: 3000, y: 0.2, seed: 8 })), []);
-  assert.deepEqual(all(S.circle({ loops: 0.4, loopMs: 8000, seed: 9 })), []);
+  assert.deepEqual(all(S.stir({ loops: 0.4, loopMs: 8000, seed: 9 })), []);
 });
 
 test('robust: stationary hands (all poses) emit nothing over 10 seconds', () => {
@@ -69,13 +69,13 @@ test('robust: 30 seconds of random motion emits nothing', () => {
 });
 
 test('robust: timestamps going backwards reset the engine safely', () => {
-  const a = S.circle({ loops: 0.7, seed: 12 });
-  const b = S.circle({ loops: 0.7, seed: 13 });
+  const a = S.stir({ loops: 0.7, seed: 12 });
+  const b = S.stir({ loops: 0.7, seed: 13 });
   assert.deepEqual(all([...a, ...b]), []);
 });
 
 test('robust: events carry finite timestamp and confidence in [0,1]', () => {
-  const ev = all(S.concat(S.fistToOpen({ seed: 14 }), S.swipe({ y: 0.3, seed: 15 }), S.circle({ loops: 1, seed: 16 }), S.heart({ seed: 17 })));
+  const ev = all(S.concat(S.fistToOpen({ seed: 14 }), S.swipe({ y: 0.3, seed: 15 }), S.stir({ loops: 2, seed: 16 }), S.heart({ seed: 17 })));
   assert.equal(ev.length, 4);
   for (const e of ev) {
     assert.ok(Number.isFinite(e.timestamp));

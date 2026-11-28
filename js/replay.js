@@ -13,12 +13,17 @@ export function parseRecording(data) {
     frames.push({ t: f.t, hands: Array.isArray(f.hands) ? f.hands : [] });
     lastT = f.t;
   }
-  return { frames, skipped, metadata: data.metadata ?? {} };
+  // 可选：麦克风听到的「啪」（和帧用同一个时钟）
+  const audio = (Array.isArray(data.audio) ? data.audio : [])
+    .filter((a) => a && Number.isFinite(a.t))
+    .map((a) => ({ t: a.t, strength: Number.isFinite(a.strength) ? a.strength : 1 }))
+    .sort((a, b) => a.t - b.t);
+  return { frames, audio, skipped, metadata: data.metadata ?? {} };
 }
 
-export function createReplayInput({ url, speed = 1, onRawFrame, onStatus, onFinished }) {
+export function createReplayInput({ url, speed = 1, onRawFrame, onAudio, onStatus, onFinished }) {
   speed = SPEEDS.includes(speed) ? speed : 1;
-  let frames = [], cursor = 0, raf = 0, status = 'idle', failure = null, skipped = 0;
+  let frames = [], audio = [], audioCursor = 0, cursor = 0, raf = 0, status = 'idle', failure = null, skipped = 0;
   let playhead = 0, lastNow = null, paused = false, stopped = false;
 
   function set(s) { status = s; try { onStatus?.(s); } catch (err) { console.error(err); } }
@@ -29,7 +34,7 @@ export function createReplayInput({ url, speed = 1, onRawFrame, onStatus, onFini
       const res = await fetch(url, { cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const parsed = parseRecording(await res.json());
-      frames = parsed.frames; skipped = parsed.skipped;
+      frames = parsed.frames; audio = parsed.audio; skipped = parsed.skipped;
     } catch (err) {
       failure = `replay load failed: ${err.message}`;
       console.warn('[replay]', failure);
@@ -46,10 +51,18 @@ export function createReplayInput({ url, speed = 1, onRawFrame, onStatus, onFini
     if (lastNow !== null && !paused) playhead += (now - lastNow) * speed;
     lastNow = now;
     const t0 = frames[0].t;
-    // 只送出「到时间了」的帧，保留原始时间戳
-    while (cursor < frames.length && frames[cursor].t - t0 <= playhead) {
-      try { onRawFrame(frames[cursor]); } catch (err) { console.error('[replay] frame failed', err); }
-      cursor++;
+    // 只送出「到时间了」的帧和声音，保留原始时间戳，按时间先后交错送出
+    for (;;) {
+      const f = cursor < frames.length && frames[cursor].t - t0 <= playhead ? frames[cursor] : null;
+      const a = audioCursor < audio.length && audio[audioCursor].t - t0 <= playhead ? audio[audioCursor] : null;
+      if (!f && !a) break;
+      if (a && (!f || a.t <= f.t)) {
+        try { onAudio?.(a); } catch (err) { console.error('[replay] audio failed', err); }
+        audioCursor++;
+      } else {
+        try { onRawFrame(f); } catch (err) { console.error('[replay] frame failed', err); }
+        cursor++;
+      }
     }
     if (cursor >= frames.length) { set('replay-finished'); onFinished?.(); return; }
     raf = requestAnimationFrame(tick);
@@ -57,7 +70,7 @@ export function createReplayInput({ url, speed = 1, onRawFrame, onStatus, onFini
 
   function togglePause() { paused = !paused; return paused; }
 
-  function dispose() { stopped = true; cancelAnimationFrame(raf); frames = []; }
+  function dispose() { stopped = true; cancelAnimationFrame(raf); frames = []; audio = []; }
 
   function getStatus() {
     return { mode: 'replay', status, url, speed, paused, frame: cursor, totalFrames: frames.length, skipped, failure, recognitionFps: 0 };

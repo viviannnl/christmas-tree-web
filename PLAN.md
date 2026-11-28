@@ -1803,3 +1803,43 @@ Deviations / decisions taken during autonomous execution:
 - **Snow** also lightly dusts upward-facing branches (identical to the original when accumulation is 0).
 - **Five-minute stability test** runs separately (`npm run test:stability`), not inside `npm test`.
 - E2E server uses port 8123. Real recorded fixtures: none yet → SKIPPED.
+
+## Change request (2026-11-28, from the user)
+
+- **F3 gesture replaced**: instead of a pointing-up circle, the index finger points **down** and stirs in a horizontal circle (`js/gestures/stir.js`, config `gestures.stir`). The webcam sees a flattened ellipse, so the "depth" axis is inferred from hand-size change and fingertip vertical wobble; a plain left-right wave is rejected. Event name stays `circle:loop`. Pointing-up circles no longer trigger. `js/gestures/circle.js` and its tests were removed.
+- **Garland redesigned** (reference: spiral of tiny glowing dots): 4 `THREE.Points` layers — dense light dots along the spiral, glitter haze, floating sparkles, and a ground ring that lights up after 6 loops. The gold `TubeGeometry` wire was removed; growth is driven by a `uGrow` uniform instead of `drawRange`.
+- **Snow redesigned** (reference: night snow photo): depth-of-field flakes, camera-attached foreground bokeh (flake total still ≤ 3000), deep-blue night backdrop with bokeh while snowing, instanced snow clumps on branch tops, thicker lumpy snow bank.
+- **F1** now also requires a geometric fist / open hand (prevents stir → heart cross-talk from misclassified labels).
+- Accuracy after the change: F1 98.3%, F2 96.7%, F3 93.3%, F5 100%; false positives ≤ 1.1%.
+- Finger-snap detection: discussed, not implemented yet (awaiting which effect it should trigger).
+
+
+### Change request 2 (2026-11-28, from the user)
+
+- **Finger snap → lights on/off** (microphone + camera OK'd by the user). Fused detection in `js/gestures/snap.js`:
+  audio onset (`js/audio/onset.js`, AudioWorklet: 1.8 kHz high-pass, sudden rise ≥ 12× noise floor, decays within 90 ms, high-frequency ratio)
+  + camera (thumb tip and middle tip pinched with the middle finger extended → separated) with matching timing.
+  Sound alone or motion alone never triggers. Fist → open (F1) is kept; `lights:toggle` is de-duplicated within 1 s.
+  The app's own sound effects are ignored for 350 ms. Mic is requested after the camera is running; denial is harmless.
+  Recordings/replays carry an optional `audio: [{t, strength}]` array.
+- **F3 stir: hand still, only the finger moves.** The detector uses the fingertip position relative to the index MCP,
+  normalised by palm size; front/back comes from MediaPipe z and vertical wobble, each weighted by its correlation with
+  the left/right velocity (90° phase). Whole-arm circles with a rigid finger, left-right wiggles and front-back nods do not count.
+- **Camera orbit kept**: mouse drag (both axes, polar 0.12π–0.55π), arrow keys, auto-rotate pauses 4 s after manual control; R resets the view.
+
+### Change request 3 (2026-11-28, from the user)
+
+- **One stir = one trigger.** The stir detector still counts loops internally, but emits `circle:loop` only once per stirring
+  session; it re-arms after the finger has been still / gone for `stir.rearmMs` (800 ms; speed measured over 200 ms).
+- The first `circle:loop` sets `garlandLoops` straight to 6 and the garland animates loop by loop from the top
+  (`garlandGrowMs` per loop, ≈ 6 s, one chime per loop, "Garland Complete!" at the end). Later `circle:loop` toggles the colour.
+- The user confirmed in real use: camera orbit works, finger snap works.
+
+### Fix after the first real recording (2026-11-28)
+
+The user's real stir (`tests/fixtures/stir_valid_01.json`, ~0.7 s per loop, 24 fps) was never recognised by the
+angle-accumulation detector: the per-frame relative motion exceeded the jump limit, and the front/back signal was too
+noisy and skewed for a clean 360° accumulation. The detector now counts left/right swings of the fingertip (relative to
+the index MCP, with hysteresis) and requires the latest full swing cycle to show the 90° phase relation between front/back
+(z and/or y, each weighted by its correlation) and left/right velocity, plus a front/back amplitude ≥ 0.2 × left/right.
+Real recording: triggers ~0.9 s after stirring starts. Synthetic: 95% recognition, 1% false positives.

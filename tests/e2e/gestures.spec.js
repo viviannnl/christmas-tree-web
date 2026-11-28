@@ -38,23 +38,26 @@ test.describe('keyboard interactions (?debug)', () => {
     expect(errors, errors.join('\n')).toEqual([]);
   });
 
-  test('O grows the garland one loop at a time; after 6 loops colour toggles without new geometry', async ({ page }) => {
+  test('O (= one stir) wraps the whole garland loop by loop over ~6 s; then O toggles colour without new geometry', async ({ page }) => {
     const errors = await openApp(page);
     await press(page, 'o', 200);
-    expect((await state(page)).garlandLoops).toBe(1);
-    for (let i = 0; i < 5; i++) await press(page, 'o', 150);
-    await page.waitForTimeout(1200);
     let s = await state(page);
-    expect(s.garlandLoops).toBe(6);
-    expect(s.garlandColor).toBe('warm');
+    expect(s.garlandLoops).toBe(6);                       // 一次就绕满（状态立刻是 6）
+    await page.waitForTimeout(2300);
+    const mid = await perf(page);
+    expect(mid.garland.growing).toBe(true);               // 动画还在一圈一圈地长
+    expect(mid.garland.sections).toBeGreaterThanOrEqual(1);
+    expect(mid.garland.sections).toBeLessThan(6);
+    await press(page, 'o', 200);                          // 长的过程中再搅：只换颜色，不打断动画
+    expect((await state(page)).garlandColor).toBe('rainbow');
+    await page.waitForTimeout(4500);
     const g6 = await perf(page);
     expect(g6.garland.sections).toBe(6);
+    expect(g6.garland.growing).toBe(false);
     await press(page, 'o', 300);
     s = await state(page);
     expect(s.garlandLoops).toBe(6);
-    expect(s.garlandColor).toBe('rainbow');
-    await press(page, 'o', 300);
-    expect((await state(page)).garlandColor).toBe('warm');
+    expect(s.garlandColor).toBe('warm');
     const g8 = await perf(page);
     expect(g8.renderer.geometries).toBe(g6.renderer.geometries);   // 没有新建几何体
     expect(g8.sceneObjects).toBe(g6.sceneObjects);
@@ -106,8 +109,10 @@ test.describe('replay integration: recorded hands → gestures → bus → effec
   const cases = [
     ['lights_valid.json', (s) => expect(s.lightsOn).toBe(true), ['lights:toggle']],
     ['snow_valid.json', (s) => expect(s.snowing).toBe(true), ['snow:toggle']],
-    ['circle_3loops.json', (s) => expect(s.garlandLoops).toBe(3), ['circle:loop', 'circle:loop', 'circle:loop']],
+    ['stir_3loops.json', (s) => expect(s.garlandLoops).toBe(6), ['circle:loop']],   // 搅 3 圈 = 一次搅拌 = 灯串绕满
     ['heart_valid.json', (s) => expect(s.events.length).toBe(1), ['heart']],
+    ['snap_valid.json', (s) => expect(s.lightsOn).toBe(true), ['lights:toggle']],
+    ['claps_only.json', (s) => expect(s.lightsOn).toBe(false), []],
     ['noise_idle.json', (s) => expect(s.events).toEqual([]), []]
   ];
   for (const [file, check, types] of cases) {
@@ -128,11 +133,11 @@ test.describe('replay integration: recorded hands → gestures → bus → effec
   }
 
   test('replay at 2x finishes about twice as fast; invalid file is handled safely', async ({ page }) => {
-    const errors = await openApp(page, '?debug&still&replay=tests/e2e/replays/circle_3loops.json&speed=2');
+    const errors = await openApp(page, '?debug&still&replay=tests/e2e/replays/stir_3loops.json&speed=2');
     const t0 = Date.now();
     await page.waitForFunction(() => window.__app.getCameraStatus().status === 'replay-finished', null, { timeout: 30_000 });
     const elapsed = Date.now() - t0;
-    expect((await state(page)).garlandLoops).toBe(3);
+    expect((await state(page)).garlandLoops).toBe(6);
     expect(elapsed).toBeLessThan(3500); // 1x 时大约 3.6 秒
     expect(errors, errors.join('\n')).toEqual([]);
 
@@ -160,10 +165,10 @@ test('screenshots: each effect renders and differs from the initial tree', async
 
   await press(page, 'r', 300);
   await press(page, 'l', 1000);
-  for (let i = 0; i < 3; i++) await press(page, 'o', 1100);
+  await press(page, 'o', 3300);   // 一次搅拌，大约绕到第 3 圈时截图
   shots.garland = await sceneShot(page, `${SHOTS}/4-garland-growth.png`);
 
-  for (let i = 0; i < 3; i++) await press(page, 'o', 1100);
+  await page.waitForTimeout(3500); // 等绕满
   await press(page, 'o', 1200);
   expect((await state(page)).garlandColor).toBe('rainbow');
   shots.rainbow = await sceneShot(page, `${SHOTS}/5-rainbow-garland.png`);
