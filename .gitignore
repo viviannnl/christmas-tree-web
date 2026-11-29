@@ -4,3 +4,8 @@ playwright-report/
 .playwright-mcp/
 tests/e2e/replays/
 .DS_Store
+
+# 参考图（别人的图片，不放进公开仓库）
+ref/
+renders/
+*.blend1

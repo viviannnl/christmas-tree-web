@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import { CONFIG } from '../config.js';
 
 const SAMPLES_PER_TURN = 72, DOTS_PER_TURN = 84, GLITTER = 5000, FLOATERS = 260, RING_DOTS = 120;
-const WARM = new THREE.Color(1.0, 0.8, 0.52);
+const WARM = new THREE.Color(1.0, 0.7, 0.36); // 金色（参考效果图）
 const RAINBOW = [0xff3344, 0xff9922, 0xffe14d, 0x44dd66, 0x3399ff, 0xc266ff].map((h) => new THREE.Color(h));
 
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
@@ -118,7 +118,7 @@ export function createGarland({ scene, camera, renderer, bus, store, profile, cf
 
   // 1. 光点
   const nDots = turns * DOTS_PER_TURN;
-  layer('GarlandDots', 0, 1.6, (i, pos, frac, size, phase, col) => {
+  layer('GarlandDots', 0, 1.1, (i, pos, frac, size, phase, col) => {
     frac[i] = (i + 0.5) / nDots;
     curve.getPointAt(frac[i], v);
     pos.set([v.x, v.y, v.z], i * 3);
@@ -128,7 +128,7 @@ export function createGarland({ scene, camera, renderer, bus, store, profile, cf
   }, nDots);
 
   // 2. 闪粉：沿螺旋随机取点，向外、上下随机散开
-  layer('GarlandGlitter', 1, 0.9, (i, pos, frac, size, phase, col) => {
+  layer('GarlandGlitter', 1, 0.6, (i, pos, frac, size, phase, col) => {
     frac[i] = Math.random();
     curve.getPointAt(frac[i], v);
     const out = new THREE.Vector3(v.x, 0, v.z).normalize();
@@ -164,6 +164,39 @@ export function createGarland({ scene, camera, renderer, bus, store, profile, cf
     phase[i] = Math.random() * 6.28;
     setColor(col, i, RAINBOW[i % RAINBOW.length]);
   }, RING_DOTS);
+
+  // 5. 发光的金色光带（参考效果图：一条连续的光带绕着树螺旋往下）：沿螺旋的细管子，加法混合发光，跟着灯带一起长
+  const tubeGeo = new THREE.TubeGeometry(curve, total * 2, 0.016, 8, false);
+  const tubeMat = new THREE.ShaderMaterial({
+    uniforms: { uGrow: uniforms.uGrow, uTime: uniforms.uTime, uRainbow: uniforms.uRainbow },
+    vertexShader: /* glsl */`
+      varying float vFrac; varying float vEdge;
+      void main() {
+        vFrac = uv.x;
+        vec3 n = normalize(normalMatrix * normal);
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vEdge = abs(dot(n, normalize(-mv.xyz)));        // 正对镜头的中间亮，边缘柔
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: /* glsl */`
+      uniform float uGrow, uTime, uRainbow; varying float vFrac; varying float vEdge;
+      void main() {
+        if (vFrac > uGrow) discard;
+        float head = 1.0 + 1.5 * (1.0 - smoothstep(0.0, 0.03, uGrow - vFrac)) * step(uGrow, 0.999);
+        float flow = 0.75 + 0.25 * sin(vFrac * 90.0 - uTime * 4.0);   // 光沿着光带流动
+        vec3 gold = vec3(1.0, 0.6, 0.18);
+        vec3 rb = 0.5 + 0.5 * cos(6.2831 * (vFrac * 3.0 - uTime * 0.2 + vec3(0.0, 0.33, 0.67)));
+        vec3 c = mix(gold, rb, uRainbow) * flow * head * (0.35 + 0.9 * pow(vEdge, 1.5));
+        gl_FragColor = vec4(c * 0.75, 1.0);
+      }`,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+  });
+  const tube = new THREE.Mesh(tubeGeo, tubeMat);
+  tube.name = 'GarlandRibbon';
+  tube.frustumCulled = false;
+  tube.renderOrder = 2;
+  scene.add(tube);
+  layers.push(tube);
 
   let grown = 0, anim = null, time = 0, colorMode = 'warm', rainbow = 0, ring = 0;
 

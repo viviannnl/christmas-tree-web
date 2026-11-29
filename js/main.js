@@ -20,7 +20,6 @@ import { createReplayInput } from './replay.js';
 import { createMicInput } from './mic.js';
 import { createCameraPanel } from './cameraPanel.js';
 import { createSound } from './sound.js';
-import { createHints } from './hints.js';
 import { createDebug } from './debug.js';
 import { createGestureEngine, toGestureFrame } from './gestures/index.js';
 import { createLights } from './effects/lights.js';
@@ -33,6 +32,7 @@ const DEBUG = params.has('debug');
 const REPLAY = params.get('replay');
 const SPEED = Number(params.get('speed') ?? 1);
 const STILL = params.has('still'); // 关掉自动旋转（测试截图用，保证每张图视角一样）
+const NOCAM = params.has('nocam'); // 不开摄像头和麦克风（截图检查画面用，只用键盘 L/S/O/H）
 
 const bus = createEventBus({ historyLimit: CONFIG.debug.eventHistory });
 const store = createStore();
@@ -64,6 +64,7 @@ view.renderer.setAnimationLoop((now) => {
   }
   view.controls.autoRotate = !STILL && now >= autoRotatePausedUntil;
   view.controls.update();
+  view.env.update(dt);
   for (const e of effects) e.update(dt);
   view.render();
   frames++;
@@ -76,7 +77,6 @@ view.renderer.setAnimationLoop((now) => {
 
 // ---------- 界面 ----------
 const panel = createCameraPanel(ui, { debug: DEBUG });
-const hints = createHints(ui);
 const sound = createSound();
 let debug = null;
 
@@ -126,27 +126,23 @@ if (REPLAY) {
 }
 const play = (...args) => { lastOwnSoundAt = performance.now(); sound.play(...args); };
 
-// ---------- 事件反馈：文字 + 声音 ----------
+// ---------- 事件反馈：只有声音（画面上不显示任何文字） ----------
 let prevLoops = 0;
 let chimeTimers = [];
 const feedback = {
-  'lights:toggle': () => { const on = store.get('lightsOn'); hints.flash(on ? 'Lights On!' : 'Lights Off'); play('pop', on); },
-  'snow:toggle': () => hints.flash(store.get('snowing') ? 'Let It Snow!' : 'Snow Stops'),
+  'lights:toggle': () => play('pop', store.get('lightsOn')),
   'circle:loop': () => {
     const loops = store.get('garlandLoops');
     if (loops > prevLoops) {
-      // 灯串一圈一圈绕上去：每绕一圈响一声铃，绕满时显示 Garland Complete!
-      hints.flash('Garland!');
+      // 灯串一圈一圈绕上去：每绕一圈响一声铃
       const n = loops - prevLoops, step = CONFIG.effects.garlandGrowMs;
       for (let i = 0; i < n; i++) chimeTimers.push(setTimeout(() => play('chime'), i * step));
-      chimeTimers.push(setTimeout(() => hints.flash('Garland Complete!'), n * step));
     } else {
-      hints.flash(store.get('garlandColor') === 'rainbow' ? 'Rainbow Lights!' : 'Warm Glow');
       play('chime');
     }
     prevLoops = loops;
   },
-  heart: () => { hints.flash('Sending Love!'); play('love'); }
+  heart: () => play('love')
 };
 const feedbackUnsubs = Object.entries(feedback).map(([type, fn]) => bus.on(type, fn));
 
@@ -210,9 +206,8 @@ lifecycle.register('store', { reset: () => { store.reset(); prevLoops = 0; clear
 lifecycle.register('bus', { reset: () => bus.clearHistory(), dispose: () => bus.clear() });
 lifecycle.register('gestures', { reset: () => engine.reset() });
 lifecycle.register('ui', {
-  start: () => hints.start(),
-  reset: () => { hints.reset(); debug?.reset(); sound.reset(); },
-  dispose: () => { clearChimes(); feedbackUnsubs.forEach((u) => u()); hints.dispose(); panel.dispose(); debug?.dispose(); sound.dispose(); removeEventListener('keydown', onKey); removeEventListener('keyup', onKeyUp); removeEventListener('blur', onBlur); }
+  reset: () => { debug?.reset(); sound.reset(); },
+  dispose: () => { clearChimes(); feedbackUnsubs.forEach((u) => u()); panel.dispose(); debug?.dispose(); sound.dispose(); removeEventListener('keydown', onKey); removeEventListener('keyup', onKeyUp); removeEventListener('blur', onBlur); }
 });
 if (DEBUG) {
   debug = createDebug({ root: ui, overlay: panel.overlay, store, bus, getPerformance, getCameraStatus });
@@ -223,7 +218,7 @@ lifecycle.register('scene', { reset: () => { view.resetView(); heldArrows.clear(
 // 回放要等圣诞树加载好再开始，否则开头的帧会被丢掉。
 // 麦克风在摄像头准备好之后再请求（打响指需要两者配合；没有摄像头就不用麦克风）
 lifecycle.register('input', {
-  start: () => { if (!REPLAY) input.start().then(() => { if (input.getStatus().status === 'running') mic?.start(); }); },
+  start: () => { if (!REPLAY && !NOCAM) input.start().then(() => { if (input.getStatus().status === 'running') mic?.start(); }); },
   dispose: () => { input.dispose(); mic?.dispose(); }
 });
 lifecycle.start();
@@ -231,10 +226,10 @@ addEventListener('pagehide', () => lifecycle.dispose());
 
 // ---------- 加载圣诞树，然后创建特效 ----------
 view.load().then((tree) => {
-  const ctx = { scene: view.scene, camera: view.camera, renderer: view.renderer, bus, store, profile: tree.profile };
+  const ctx = { scene: view.scene, camera: view.camera, renderer: view.renderer, bus, store, profile: tree.profile, env: view.env };
   const parts = [
-    ['lights', createLights({ ...ctx, bulbsMesh: tree.bulbs, bulbCenters: tree.bulbCenters, treeGlow: view.treeGlow })],
-    ['snow', createSnowfall({ ...ctx, branches: tree.branches, tufts: tree.tufts })],
+    ['lights', createLights({ ...ctx, bulbsMesh: tree.bulbs, bulbCenters: tree.bulbCenters, treeGlow: view.treeGlow, needles: tree.needles, env: view.env })],
+    ['snow', createSnowfall({ ...ctx, branches: tree.branches, tufts: tree.tufts, needles: tree.needles })],
     ['garland', createGarland(ctx)],
     ['hearts', createHearts(ctx)]
   ];
@@ -249,5 +244,5 @@ view.load().then((tree) => {
   setTimeout(() => loading.remove(), 900);
 }).catch((err) => {
   console.error('[main] model failed to load', err);
-  loading.textContent = 'The tree could not be loaded. Please open this page through a local server (python3 -m http.server 8000).';
+  // 不在画面上显示文字；原因在控制台里（要用本地服务器打开：python3 -m http.server 8000）
 });

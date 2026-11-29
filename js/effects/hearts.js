@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { CONFIG } from '../config.js';
 import { createGlowMaterial } from './glowMaterial.js';
 
-const COLORS = [0xff3d6e, 0xff1f3d, 0xff7aa8, 0xff5c8a].map((h) => new THREE.Color(h));
+const COLORS = [0xff6f9a, 0xff8fb3, 0xff5c8a, 0xffa3c4].map((h) => new THREE.Color(h)); // 柔和的粉色（参考效果图）
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
 const easeOutBack = (u) => { const c = 2.4; return 1 + (c + 1) * (u - 1) ** 3 + c * (u - 1) ** 2; };
 
@@ -25,12 +25,57 @@ function heartGeometry() {
   return g;
 }
 
-export function createHearts({ scene, camera, bus, store, profile, cfg = CONFIG.effects }) {
+export function createHearts({ scene, camera, renderer, bus, store, profile, env = null, cfg = CONFIG.effects }) {
+  // 粉色光轨：两条绕着树螺旋上升的粉色光点（比心时亮起，约 4 秒后慢慢淡掉）+ 地上的光圈变粉（env.setAccent）
+  const TRAIL = 900;
+  const tp = new Float32Array(TRAIL * 3), tf = new Float32Array(TRAIL), ts = new Float32Array(TRAIL), tph = new Float32Array(TRAIL);
+  const top = Math.min(2.7, profile.maxY), bot = Math.max(0.3, profile.minY);
+  for (let i = 0; i < TRAIL; i++) {
+    const strand = i % 2, f = Math.random();
+    const y = bot + (top - bot) * f;
+    const a = f * Math.PI * 2 * 3.2 + strand * Math.PI;
+    const r = profile.radiusAt(y) + 0.22 + 0.12 * Math.random() + 0.05 * Math.sin(f * 40);
+    tp.set([r * Math.cos(a), y + (Math.random() - 0.5) * 0.06, r * Math.sin(a)], i * 3);
+    tf[i] = f; ts[i] = i % 7 === 0 ? 0.05 : 0.018 + Math.random() * 0.02; tph[i] = Math.random() * 50;
+  }
+  const trailGeo = new THREE.BufferGeometry();
+  trailGeo.setAttribute('position', new THREE.BufferAttribute(tp, 3));
+  trailGeo.setAttribute('aFrac', new THREE.BufferAttribute(tf, 1));
+  trailGeo.setAttribute('aSize', new THREE.BufferAttribute(ts, 1));
+  trailGeo.setAttribute('aPhase', new THREE.BufferAttribute(tph, 1));
+  const trailMat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { uTime: { value: 0 }, uLevel: { value: 0 }, uScale: { value: 500 } },
+    vertexShader: /* glsl */`
+      attribute float aFrac, aSize, aPhase; uniform float uTime, uLevel, uScale; varying float vA;
+      void main() {
+        float ang = uTime * 0.6;                         // 整条光轨绕着树慢慢转
+        vec3 p = vec3(position.x * cos(ang) - position.z * sin(ang), position.y, position.x * sin(ang) + position.z * cos(ang));
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        float s = sin(uTime * 3.0 + aPhase);
+        vA = uLevel * smoothstep(aFrac - 0.15, aFrac, uLevel * 1.2) * (0.5 + 0.8 * pow(max(0.0, s), 4.0));
+        gl_PointSize = aSize * uScale / max(0.1, -mv.z);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: /* glsl */`
+      varying float vA;
+      void main() {
+        float d = length(gl_PointCoord - 0.5) * 2.0;
+        if (d > 1.0 || vA < 0.01) discard;
+        gl_FragColor = vec4(vec3(1.0, 0.3, 0.55) * (smoothstep(0.5, 0.0, d) * 1.4 + exp(-d * d * 4.0) * 0.4) * vA, 1.0);
+      }`
+  });
+  const trail = new THREE.Points(trailGeo, trailMat);
+  trail.name = 'HeartTrails';
+  trail.frustumCulled = false;
+  scene.add(trail);
+  let love = 0, loveTarget = 0, loveHold = 0;
+
   const N = cfg.maxHearts;
   const geometry = heartGeometry();
   const alphaAttr = new THREE.InstancedBufferAttribute(new Float32Array(N), 1).setUsage(THREE.DynamicDrawUsage);
   geometry.setAttribute('aAlpha', alphaAttr);
-  const material = createGlowMaterial({ baseColor: 0x330814, intensity: 2.6, roughness: 0.35, alpha: true });
+  const material = createGlowMaterial({ baseColor: 0x3a0c1c, intensity: 1.8, roughness: 0.35, alpha: true });
   const mesh = new THREE.InstancedMesh(geometry, material, N);
   mesh.name = 'Hearts';
   mesh.frustumCulled = false;
@@ -66,7 +111,7 @@ export function createHearts({ scene, camera, bus, store, profile, cfg = CONFIG.
       vy[i] = 0.3 + Math.random() * 0.3;
       sway[i] = 0.04 + Math.random() * 0.08; ph[i] = Math.random() * Math.PI * 2;
       spin[i] = (Math.random() < 0.5 ? -1 : 1) * (0.6 + Math.random() * 0.8);
-      size[i] = 0.7 + Math.random() * 0.6;
+      size[i] = 0.9 + Math.random() * 1.1;   // 大大小小（参考效果图）
       ci[i] = Math.floor(Math.random() * COLORS.length);
       born[i] = time; delay[i] = k * 0.03;
       const [lo, hi] = cfg.heartLifeMs;
@@ -74,10 +119,18 @@ export function createHearts({ scene, camera, bus, store, profile, cfg = CONFIG.
       alive[i] = 1; active++;
     }
   }
-  const unsub = bus.on('heart', burst);
+  const unsub = bus.on('heart', () => { burst(); loveHold = 4; });
 
   function update(dt) {
     time += dt;
+    loveHold = Math.max(0, loveHold - dt);
+    loveTarget = loveHold > 0 ? 1 : 0;
+    love += (loveTarget - love) * Math.min(1, dt * (loveTarget ? 2.5 : 0.8));
+    trailMat.uniforms.uTime.value = time;
+    trailMat.uniforms.uLevel.value = love;
+    trailMat.uniforms.uScale.value = (renderer?.domElement.height ?? innerHeight) / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+    trail.visible = love > 0.01;
+    env?.setAccent(love);
     const camYaw = Math.atan2(camera.position.x, camera.position.z); // 爱心大体朝向镜头，只轻轻摆动（侧面看像一根棒子）
     const col = mesh.instanceColor.array, al = alphaAttr.array;
     for (let i = 0; i < N; i++) {
@@ -102,11 +155,13 @@ export function createHearts({ scene, camera, bus, store, profile, cfg = CONFIG.
     if (active !== lastReported) { lastReported = active; store.update({ heartCount: active }); }
   }
 
-  function reset() { alive.fill(0); active = 0; lastReported = -1; update(0); }
+  function reset() { alive.fill(0); active = 0; lastReported = -1; love = 0; loveHold = 0; update(0); }
 
   function dispose() {
     unsub();
-    scene.remove(mesh);
+    scene.remove(mesh, trail);
+    trailGeo.dispose(); trailMat.dispose();
+    env?.setAccent(0);
     geometry.dispose(); material.dispose(); mesh.dispose();
   }
 

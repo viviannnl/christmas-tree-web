@@ -1,21 +1,8 @@
-// 右下角的摄像头小窗：显示原始画面（水平镜像，像照镜子），不在画面上画任何东西。
+// 右下角的摄像头小窗：显示原始画面（水平镜像，像照镜子），不在画面上画任何东西，也不显示任何文字。
 // 调试模式（?debug）下，会在视频上面叠一张独立的透明画布画手部骨架。
-// 摄像头不可用时，显示友好的提示文字（不显示浏览器的原始报错）。
+// 摄像头不可用（被拒绝、没有摄像头、断开、出错）时，整个小窗隐藏，树照常显示，键盘照常可用。
 
-export const FRIENDLY_UNAVAILABLE = 'Camera unavailable — you can still enjoy the Christmas tree using keyboard controls.';
-
-const MESSAGES = {
-  idle: '',
-  requesting: 'Waiting for camera permission…',
-  'loading-model': 'Getting ready to see your hands…',
-  running: '',
-  replay: 'Replaying recorded hands',
-  'replay-finished': 'Replay finished',
-  denied: FRIENDLY_UNAVAILABLE,
-  'no-device': FRIENDLY_UNAVAILABLE,
-  disconnected: FRIENDLY_UNAVAILABLE,
-  error: FRIENDLY_UNAVAILABLE
-};
+const UNAVAILABLE = new Set(['denied', 'no-device', 'disconnected', 'error']);
 
 export function createCameraPanel(root, { debug = false } = {}) {
   const panel = document.createElement('div');
@@ -26,9 +13,7 @@ export function createCameraPanel(root, { debug = false } = {}) {
   video.playsInline = true;
   video.muted = true;
   video.autoplay = true;
-  const msg = document.createElement('div');
-  msg.className = 'camera-message';
-  panel.append(video, msg);
+  panel.append(video);
   let overlay = null;
   if (debug) {
     overlay = document.createElement('canvas');
@@ -41,10 +26,8 @@ export function createCameraPanel(root, { debug = false } = {}) {
   let hidden = false;
 
   function setStatus(status) {
-    const text = MESSAGES[status] ?? '';
-    msg.textContent = text;
     panel.dataset.status = status;
-    panel.classList.toggle('has-message', !!text);
+    panel.classList.toggle('unavailable', UNAVAILABLE.has(status));
     panel.classList.toggle('has-video', status === 'running' || status === 'loading-model');
   }
 

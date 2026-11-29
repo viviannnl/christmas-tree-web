@@ -46,14 +46,15 @@ test('loads: no errors, __app exists, GLB loaded, canvas rendered, camera panel 
   expect(errors, errors.join('\n')).toEqual([]);
 });
 
-test('gesture hint cards appear near the top, one at a time, and fade', async ({ page }) => {
+test('no text on screen: no hint cards, no trigger messages, empty loading screen', async ({ page }) => {
   const errors = await openApp(page, '?still');
-  const hint = page.locator('.hint');
-  await expect(hint).toHaveClass(/visible/, { timeout: 5000 });
-  const first = await hint.textContent();
-  const box = await hint.boundingBox();
-  expect(box.y).toBeLessThan(80);
-  expect(box.height).toBeLessThan(70);
-  await expect.poll(async () => hint.textContent(), { timeout: 6000 }).not.toBe(first);
+  await expect(page.locator('.hint, .toast, .camera-message')).toHaveCount(0);
+  for (const k of ['l', 's', 'o', 'h']) await page.keyboard.press(k);
+  await page.waitForTimeout(600);
+  const text = await page.evaluate(() => [...document.querySelectorAll('body *')]
+    .filter((el) => !['SCRIPT', 'STYLE'].includes(el.tagName) && el.offsetParent !== null)
+    .map((el) => [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent.trim()).join(''))
+    .join(''));
+  expect(text).toBe('');
   expect(errors, errors.join('\n')).toEqual([]);
 });

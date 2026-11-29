@@ -8,11 +8,12 @@
 // 雪花总数（1 + 2）不超过 3000。停雪后积雪保留，按 R 清空。
 
 import * as THREE from 'three';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CONFIG } from '../config.js';
 
 const SPAWN_TOP = 4.8, AREA_R = 4.2, GROUND_R = 3.6, MAX_THICK = 0.18;
 const FOREGROUND = 70, BACKDROP = 70;
-const NIGHT = new THREE.Color(0x060c18), ROOM = new THREE.Color(0x0b0806);
+const BASE_SNOW = 0.45;   // 不下雪时树上也有的一层薄雪（背景是雪夜森林）
 
 /** 地面雪堆的透明度贴图：alphaMap 读绿色通道，画成「中间白、边缘黑」的灰度图 */
 function radialAlphaMap(size) {
@@ -59,7 +60,7 @@ const FLAKE_FRAG = /* glsl */`
     gl_FragColor = vec4(uColor, a);
   }`;
 
-export function createSnowfall({ scene, camera, renderer, bus, store, branches, tufts = [], cfg = CONFIG.effects }) {
+export function createSnowfall({ scene, camera, renderer, bus, store, branches, tufts = [], env = null, needles = null, cfg = CONFIG.effects }) {
   const N = cfg.maxSnowParticles - FOREGROUND; // 世界里的雪花 + 前景散景 ≤ 3000
   const flakeColor = new THREE.Color(0.93, 0.96, 1.0).multiplyScalar(1.1);
   const scaleU = { value: 500 }, focusU = { value: 6 };
@@ -72,7 +73,7 @@ export function createSnowfall({ scene, camera, renderer, bus, store, branches, 
   geometry.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
   geometry.setAttribute('aAlpha', new THREE.BufferAttribute(alphas, 1).setUsage(THREE.DynamicDrawUsage));
   const material = new THREE.ShaderMaterial({
-    uniforms: { uScale: scaleU, uFocus: focusU, uBlur: { value: 1.6 }, uColor: { value: flakeColor } },
+    uniforms: { uScale: scaleU, uFocus: focusU, uBlur: { value: 0.7 }, uColor: { value: flakeColor } },  // 景深弱一点：大多数雪花小而清晰（参考效果图）
     vertexShader: FLAKE_VERT, fragmentShader: FLAKE_FRAG, transparent: true, depthWrite: false
   });
   const points = new THREE.Points(geometry, material);
@@ -92,7 +93,7 @@ export function createSnowfall({ scene, camera, renderer, bus, store, branches, 
     amp[i] = 0.04 + Math.random() * 0.2;
     freq[i] = 0.4 + Math.random() * 0.9;
     ph[i] = Math.random() * Math.PI * 2;
-    sizes[i] = 0.026 + Math.random() * Math.random() * 0.06;
+    sizes[i] = 0.018 + Math.random() * Math.random() * 0.045;
     age[i] = 0;
     alive[i] = 1;
     active++;
@@ -154,11 +155,13 @@ export function createSnowfall({ scene, camera, renderer, bus, store, branches, 
   // ---------- 4. 树枝积雪团 ----------
   const pick = tufts.filter(() => Math.random() < 0.7);              // 不是每根树枝都有雪
   const nClumps = Math.max(1, pick.length);
-  const clumpGeo = new THREE.IcosahedronGeometry(1, 1);
+  // 雪团：圆滑的小团（细分多一点 + 顶点合并，法线平滑），表面有几个小鼓包，底部平
+  const clumpGeo = mergeVertices(new THREE.IcosahedronGeometry(1, 2).deleteAttribute('normal').deleteAttribute('uv'));
   const cp = clumpGeo.attributes.position;
-  for (let i = 0; i < cp.count; i++) {                                // 让雪团表面凹凸不平、底部平一点
-    const k = 0.78 + 0.22 * Math.sin(cp.getX(i) * 5.1 + cp.getZ(i) * 3.7) * Math.cos(cp.getY(i) * 4.3);
-    cp.setXYZ(i, cp.getX(i) * k, Math.max(cp.getY(i) * k, -0.35), cp.getZ(i) * k);
+  for (let i = 0; i < cp.count; i++) {
+    const x = cp.getX(i), y = cp.getY(i), z = cp.getZ(i);
+    const k = 0.85 + 0.1 * Math.sin(x * 4.1 + z * 2.7) * Math.cos(y * 3.3) + 0.05 * Math.sin(x * 9.7 - z * 8.3);
+    cp.setXYZ(i, x * k, Math.max(y * k, -0.3), z * k);
   }
   clumpGeo.computeVertexNormals();
   const clumpMat = new THREE.MeshStandardMaterial({ color: 0xf2f6fc, roughness: 0.92, emissive: 0x6b7c99, emissiveIntensity: 0.12 });
@@ -176,7 +179,8 @@ export function createSnowfall({ scene, camera, renderer, bus, store, branches, 
     const side = new THREE.Vector3().crossVectors(dirH, up).normalize();
     const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(dirH, up, side));
     q.multiply(new THREE.Quaternion().setFromAxisAngle(up, (Math.random() - 0.5) * 0.6));
-    clumpBase.push({ pos, q, s: new THREE.Vector3(tf.length * (0.28 + Math.random() * 0.2), thick * (0.8 + Math.random() * 0.45), thick * (1.6 + Math.random() * 0.7)) });
+    // 比原来小一半：一小团一小团落在针叶上，而不是一大片白色的板
+    clumpBase.push({ pos, q, s: new THREE.Vector3(tf.length * (0.14 + Math.random() * 0.1), thick * (0.45 + Math.random() * 0.25), thick * (0.8 + Math.random() * 0.4)) });
     clumpTh[i] = Math.min(0.95, Math.random() * 0.75 + (1 - Math.min(1, pos.y / 2.9)) * 0.25); // 上面的树枝先积雪
   });
   clumps.count = pick.length;
@@ -295,7 +299,7 @@ export function createSnowfall({ scene, camera, renderer, bus, store, branches, 
     bdGeo.attributes.aAlpha.needsUpdate = true;
     backdrop.visible = mood > 0.005;
     foreground.visible = fgActive > 0;
-    if (scene.background?.isColor) scene.background.copy(ROOM).lerp(NIGHT, mood);
+    env?.setNight(mood); // 窗外的天空变成更深的蓝色夜晚
 
     scaleU.value = renderer.domElement.height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
     focusU.value = camera.position.distanceTo(focusTarget);
@@ -304,7 +308,8 @@ export function createSnowfall({ scene, camera, renderer, bus, store, branches, 
     ground.visible = accumulation > 0;
     ground.scale.y = Math.max(0.0001, accumulation * MAX_THICK);
     groundMat.opacity = Math.min(1, accumulation * 2.2) * 0.96;
-    dust.value = accumulation * 0.4;
+    dust.value = accumulation * 0.25;
+    needles?.setSnow(BASE_SNOW + (1 - BASE_SNOW) * accumulation); // 雪一小块一小块落在针叶上（平时也有一层，像雪夜森林里的树）
     clumps.visible = accumulation > 0;
     if (Math.abs(accumulation - clumpLevel) > 0.01 || (accumulation === 0 && clumpLevel !== 0)) {
       clumpLevel = accumulation;
@@ -318,6 +323,7 @@ export function createSnowfall({ scene, camera, renderer, bus, store, branches, 
 
   function reset() {
     alive.fill(0); alphas.fill(0); fgAlpha.fill(0);
+    needles?.setSnow(BASE_SNOW);
     active = 0; spawnDebt = 0; accumulation = 0; lastReported = -1; mood = 0; clumpLevel = -1;
     for (let i = 0; i < FOREGROUND; i++) fgPlace(i, true);
     update(0);
@@ -327,7 +333,7 @@ export function createSnowfall({ scene, camera, renderer, bus, store, branches, 
     unsub();
     scene.remove(points, ground, clumps);
     camera.remove(foreground, backdrop);
-    if (scene.background?.isColor) scene.background.copy(ROOM);
+    env?.setNight(0);
     for (const o of [geometry, material, fgGeo, fgMat, bdGeo, bdMat, groundGeo, groundMat, edgeTex, clumpGeo, clumpMat]) o.dispose();
     clumps.dispose();
     if (branchMat) { branchMat.onBeforeCompile = origCompile ?? (() => {}); branchMat.customProgramCacheKey = THREE.Material.prototype.customProgramCacheKey; branchMat.needsUpdate = true; }

@@ -9,8 +9,13 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { createEnvironment } from './environment.js';
+import { applyGiftMaterials } from './giftMaterials.js';
+import { createNeedles } from './needles.js';
 
 export const MODEL_URL = 'christmas_tree.glb';
+/** 属于「圣诞树 + 礼物」的物体（用来对准镜头） */
+const TREE_PARTS = /^(Trunk|TreeInner|Branches|FairyLights|Ornaments_|Bows|Star|TreeSkirt|Gift_|Ribbon_)/;
 
 export function createScene(container) {
   // ---------- 渲染器 ----------
@@ -18,13 +23,14 @@ export function createScene(container) {
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.setSize(innerWidth, innerHeight);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.0;
+  renderer.toneMappingExposure = 0.9;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.info.autoReset = false; // 一帧里 Bloom 会渲染好几次，手动清零才能统计整帧
   renderer.domElement.id = 'scene';
   container.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
+  if (new URLSearchParams(location.search).has('debug')) window.__scene = scene; // 调试用：在控制台里检查场景
   scene.background = new THREE.Color(0x0b0806);
 
   // 柔和的环境反射，让金属彩球有光泽（Blender 的灯光不会被导出）
@@ -35,7 +41,7 @@ export function createScene(container) {
   pmrem.dispose();
 
   // 树里面的暖光：代表小灯泡照亮树枝的光。灯光特效会在开/关灯时调节它们（base 是开灯时的强度）
-  const treeGlow = [[0.8, 1.6], [1.4, 1.3], [2.0, 1.0], [2.5, 0.8]].map(([y, i]) => {
+  const treeGlow = [[0.8, 1.9], [1.4, 1.6], [2.0, 1.25], [2.5, 1.0]].map(([y, i]) => {
     const l = new THREE.PointLight(0xffb366, i, 4, 1.5);
     l.position.set(0, y, 0);
     scene.add(l);
@@ -45,10 +51,11 @@ export function createScene(container) {
   front.position.set(0, 1.4, 1.6);
   scene.add(front);
   // 照亮树下礼物的暖光
-  const giftLight = new THREE.PointLight(0xffb070, 1.0, 4, 1.5);
-  giftLight.position.set(0, 0.6, 2.4);
+  const giftLight = new THREE.PointLight(0xffb070, 0.7, 4.5, 1.5);
+  giftLight.position.set(0, 1.5, 2.6); // 从斜上方照：礼物盒的纸纹和丝带的光泽才看得出来
   scene.add(giftLight);
-  scene.add(new THREE.HemisphereLight(0x8090b0, 0x201008, 0.15));
+  // 暖色环境光 + 灯笼里的蜡烛光在 environment.js
+  const env = createEnvironment({ scene, renderer });
 
   // ---------- 相机和鼠标控制 ----------
   const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.05, 100);
@@ -77,7 +84,7 @@ export function createScene(container) {
   // ---------- 辉光（Bloom）：让灯泡、星星、灯串、爱心发光 ----------
   const composer = new EffectComposer(renderer);
   const renderPass = new RenderPass(scene, camera);
-  const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.6, 0.35, 1.0);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.55, 0.4, 1.0);
   const outputPass = new OutputPass();
   composer.addPass(renderPass);
   composer.addPass(bloom);
@@ -93,6 +100,8 @@ export function createScene(container) {
 
   // ---------- 加载模型 ----------
   let model = null;
+  let giftMats = null;
+  let needles = null;
   function load(url = MODEL_URL) {
     return new Promise((resolve, reject) => {
       new GLTFLoader().load(url, (gltf) => {
@@ -107,25 +116,20 @@ export function createScene(container) {
           }
           if (name.includes('FairyLights')) bulbs = o;   // 交给灯光特效接管
           if (o.name === 'Branches') branches = o;
-        });
-        scene.add(model);
-
-        // 礼物在 Blender 里藏在下垂的树枝底下，网页里把它们往外挪，露出来
-        // （礼物盒 Gift_* 和它的丝带 Ribbon* 中心相同，所以挪的距离也一样，不会分开）
-        const GIFT_RADIUS = 1.4;   // 礼物中心离树干的最小距离（米）
-        model.traverse((o) => {
-          if (!o.isMesh || !/^(Gift_|Ribbon)/.test(o.name)) return;
-          const c = new THREE.Box3().setFromObject(o).getCenter(new THREE.Vector3());
-          const r = Math.hypot(c.x, c.z);
-          if (r > 0 && r < GIFT_RADIUS) {
-            o.position.x += c.x / r * (GIFT_RADIUS - r);
-            o.position.z += c.z / r * (GIFT_RADIUS - r);
+          // Blender 渲染用的发光强度（蜡烛 30）在网页里太亮，加上 Bloom 会变成一大团白光，压低一点
+          if (o.material?.emissiveIntensity > 4 && !/Star|FairyLights/.test(name)) {
+            o.material = o.material.clone();
+            o.material.emissiveIntensity = 3;
           }
         });
+        giftMats = applyGiftMaterials(model); // 礼物盒换成哑光纸 / 亚麻，丝带换成缎面 / 丝绒
+        scene.add(model);
+
         model.updateMatrixWorld(true);
 
-        // 自动对准模型，稍微仰视
-        const box = new THREE.Box3().setFromObject(model);
+        // 自动对准圣诞树（树、礼物、树裙），稍微仰视
+        const box = new THREE.Box3();
+        model.traverse((o) => { if (o.isMesh && TREE_PARTS.test(o.name)) box.expandByObject(o); });
         const size = box.getSize(new THREE.Vector3());
         const center = box.getCenter(new THREE.Vector3());
         // 按视野角度算出能装下整棵树（含礼物）的距离，再留一点边
@@ -138,10 +142,18 @@ export function createScene(container) {
         controls.update();
         homeView = { position: camera.position.clone(), target: controls.target.clone() };
 
+        const tufts = branches ? meshComponents(branches).map(tuftInfo) : [];
+        // 树枝：每根小圆锥换成真实的针叶片（needles.js）
+        if (branches) {
+          needles = createNeedles({ scene, tufts });
+          branches.visible = false; // 原来的小圆锥不画了（位置数据还在：积雪、灯串都靠它）
+          // 彩球往外挪一点，挂在针叶表面上（不然会被针叶片挡住）
+          model.traverse((o) => { if (o.isMesh && /^Ornaments_/.test(o.name)) pushComponentsOut(o, 0.07); });
+        }
         resolve({
-          model, box, bulbs, branches,
-          bulbCenters: bulbs ? meshComponents(bulbs).map(centroid) : [],
-          tufts: branches ? meshComponents(branches).map(tuftInfo) : [],
+          model, box, bulbs, branches, tufts, needles,
+          // 小灯泡也往外挪一点，挂在针叶表面上
+          bulbCenters: bulbs ? meshComponents(bulbs).map(centroid).map((c) => (needles ? pushOut(c, 0.085) : c)) : [],
           profile: treeProfile(model)
         });
       }, undefined, reject);
@@ -165,7 +177,10 @@ export function createScene(container) {
     removeEventListener('resize', onResize);
     controls.dispose();
     if (model) disposeObject(model);
+    giftMats?.dispose();
+    needles?.dispose();
     envRT.dispose();
+    env.dispose();
     bloom.dispose();
     outputPass.dispose();
     composer.dispose();
@@ -174,7 +189,7 @@ export function createScene(container) {
     renderer.domElement.remove();
   }
 
-  return { THREE, renderer, scene, camera, controls, composer, bloom, treeGlow, load, render, resetView, orbit, dispose };
+  return { THREE, renderer, scene, camera, controls, composer, bloom, treeGlow, env, load, render, resetView, orbit, dispose };
 }
 
 /** 释放一个物体树下所有几何体、材质、贴图 */
@@ -217,6 +232,41 @@ function meshComponents(mesh) {
     groups.get(r).push(new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld));
   }
   return [...groups.values()];
+}
+
+/** 把点沿着水平方向往外（离开树干）挪 d 米 */
+function pushOut(c, d) {
+  const r = Math.hypot(c.x, c.z) || 1;
+  c.x += (c.x / r) * d; c.z += (c.z / r) * d;
+  return c;
+}
+
+/** 把一个合并网格里的每个小物体（比如每个彩球）各自往外挪 d 米（模型的物体都在原点，局部坐标 = 世界坐标） */
+function pushComponentsOut(mesh, d) {
+  const pos = mesh.geometry.attributes.position;
+  const n = pos.count;
+  const parent = new Int32Array(n).map((_, i) => i);
+  const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  const idx = mesh.geometry.index ? mesh.geometry.index.array : Array.from({ length: n }, (_, i) => i);
+  for (let i = 0; i < idx.length; i += 3) {
+    const a = find(idx[i]), b = find(idx[i + 1]), c = find(idx[i + 2]);
+    parent[b] = a; parent[find(c)] = a;
+  }
+  const sum = new Map();
+  for (let i = 0; i < n; i++) {
+    const r = find(i), e = sum.get(r) ?? [0, 0, 0];
+    e[0] += pos.getX(i); e[1] += pos.getZ(i); e[2]++;
+    sum.set(r, e);
+  }
+  for (let i = 0; i < n; i++) {
+    const [sx, sz, k] = sum.get(find(i));
+    const cx = sx / k, cz = sz / k, r = Math.hypot(cx, cz) || 1;
+    pos.setX(i, pos.getX(i) + (cx / r) * d);
+    pos.setZ(i, pos.getZ(i) + (cz / r) * d);
+  }
+  pos.needsUpdate = true;
+  mesh.geometry.computeBoundingBox();
+  mesh.geometry.computeBoundingSphere();
 }
 
 function centroid(verts) {

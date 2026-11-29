@@ -3,7 +3,7 @@
 站在电脑前，对着摄像头做手势，圣诞树就会回应你：开灯、下雪、绕上灯串、飘出爱心。
 所有的摄像头画面、麦克风声音和手势识别都**只在你的浏览器里运行**，不会上传任何画面、声音或手部数据（麦克风只用来听响指，只算音量，不录音）。
 
-圣诞树模型是用 Blender 脚本生成的（`christmas_tree.py` → `export_glb.py` → `christmas_tree.glb`），网页用 Three.js 展示。
+场景是用 Blender 脚本生成的（`christmas_tree.py` → `export_glb.py` → `christmas_tree.glb`）：一棵香槟金 + 象牙白的圣诞树，树下是奶油色的礼物（亚麻布纹 / 手工纸盒子，缎面 / 丝绒丝带）和金框灯笼。网页用 Three.js 展示。
 
 ## 功能（第一阶段）
 
@@ -47,7 +47,7 @@ python3 -m http.server 8000
 第一次打开时浏览器会问「是否允许使用摄像头」，点**允许**。右下角的小窗会显示你的镜像画面（像照镜子）。
 
 - 不小心点了拒绝：点地址栏左边的 🔒 / 摄像头图标 → 摄像头 → 允许，然后刷新页面
-- 没有摄像头或拒绝了：圣诞树照样显示，右下角会提示「Camera unavailable — you can still enjoy the Christmas tree using keyboard controls.」，键盘快捷键照常可用
+- 没有摄像头或拒绝了：圣诞树照样显示，右下角的摄像头小窗直接隐藏（画面上不显示任何文字），键盘快捷键照常可用
 - 光线太暗会影响识别，尽量让手被照亮
 
 ### 允许麦克风（打响指用）
@@ -149,13 +149,16 @@ js/events.js          事件总线（on / off / emit / clear，最近 10 条记�
 js/state.js           应用状态（唯一可信来源，只读快照）
 js/lifecycle.js       start / reset / dispose
 js/scene.js           Three.js 场景、灯光、相机、Bloom、加载模型
+js/environment.js     雪夜：夜空、雪地、光斑、小雪、树下光圈、灯光
+js/forest.js          背景森林：自然的积雪云杉林（近中远三层，远处模糊偏蓝）
+js/giftMaterials.js   礼物盒（哑光纸 / 亚麻）和丝带（缎面带金边 / 丝绒）的材质
+js/needles.js         真实松针的针叶片 + 落在针叶上的积雪
 js/camera.js          摄像头 + MediaPipe（GPU → CPU 回退）
 js/mic.js             麦克风（只用来听响指）
 js/audio/             「啪」声检测（onset.js 纯逻辑）+ AudioWorklet
 js/replay.js          回放录制数据
 js/cameraPanel.js     右下角摄像头小窗
 js/sound.js           Web Audio 合成音效
-js/hints.js           手势提示卡片 + 事件文字反馈
 js/debug.js           调试面板、骨架画布、录制
 js/gestures/          5 个纯逻辑手势检测器（lightSwitch / snap / snow / stir / heart，不碰 DOM / Three.js / 摄像头）
 js/effects/           4 个视觉特效（InstancedMesh / Points，每种特效 1~2 次绘制）

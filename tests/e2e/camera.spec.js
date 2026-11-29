@@ -53,14 +53,14 @@ test('camera + MediaPipe start with the fake device (status reaches running)', a
 });
 
 for (const [name, errName] of [['denied', 'NotAllowedError'], ['missing device', 'NotFoundError']]) {
-  test(`camera ${name}: tree renders, friendly message, keyboard still works`, async ({ page }) => {
+  test(`camera ${name}: tree renders, camera panel hidden (no text), keyboard still works`, async ({ page }) => {
     await page.addInitScript((n) => {
       navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('simulated', n));
     }, errName);
     const errors = await openApp(page, '?still');
-    const msg = page.locator('.camera-message');
-    await expect(msg).toHaveText('Camera unavailable — you can still enjoy the Christmas tree using keyboard controls.');
-    await expect(msg).not.toContainText(errName); // 不显示浏览器原始报错
+    await expect(page.locator('#camera-panel')).toHaveClass(/unavailable/);   // 摄像头小窗整个隐藏
+    await expect(page.locator('#camera-panel')).toBeHidden();
+    await expect(page.locator('body')).not.toContainText(errName);          // 不显示浏览器原始报错
 
     const shot = await page.screenshot();
     expectRendered(await imageStats(page, shot), `tree with camera ${name}`);
