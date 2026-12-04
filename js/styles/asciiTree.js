@@ -13,6 +13,13 @@ const STR = []; for (let i = 0; i < 128; i++) STR[i] = String.fromCharCode(i);
 const RAMP = [...'.:-=+*x#%@'].map(C), ALT = [...',;~=+x*%#&'].map(C);
 const TRUNK = [...':!|I#'].map(C), SNOWR = [...'.,:-~='].map(C), SKYR = [...'.:-~=+*x%'].map(C);
 const TAU = Math.PI * 2;
+// 形状匹配（参考 Alex Harri《ASCII characters are not pixels》）：每个字格分成 SX×SY 个小区域，
+// 比较「这一格哪里亮」和「这个字哪里有墨」，挑形状最像的字 → 物体的轮廓又锐又清楚（不是只按亮度挑字）
+const SX = 2, SY = 3, SK = SX * SY, QL = 8;               // QL：查表时每个分量分几档
+// 只用符号和少数线条感强的字母（全部字母都用的话，整棵树像一页乱码文字）
+// 两套字：里面按亮度用一串由疏到密的字（像 p5.asciify 的亮度层）；边上（轮廓、每层下沿、格子里亮暗突然变化）按形状挑线条字
+const EDGE_GLYPHS = [...".,'-_~^|/\\()"].map(C), FILL_GLYPHS = [...".,:-=+*x#"].map(C);   // @ 留给彩球
+const DIR_EXP = 2.2, GLOBAL_EXP = 1.6, GAIN = 0.5;          // 方向对比增强、整体对比增强的指数；亮度放大
 const smooth = (x) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
 
 // ---------- 场景（HTML 的单位：地面 y = -1，树尖 1.30），只建一次 ----------
@@ -40,7 +47,7 @@ function build() {
   };
   // 树叶：四层下垂的圆锥，枝尖一扇一扇的
   const area = TIERS.map(([y0, y1, r]) => r * Math.hypot(r, y1 - y0)), totA = area.reduce((a, b) => a + b);
-  const NF = 32000, fol = cloud(NF);
+  const NF = 72000, fol = cloud(NF);   // 密一点：每个字格分成 2×3 个小格采样，点太少会有洞
   {
     let i = 0;
     TIERS.forEach(([y0, y1, R], t) => {
@@ -103,10 +110,12 @@ function build() {
     gbase[i] = (0.62 + 0.12 * Math.sin(th * 7 + r * 9)) * (0.4 + 0.6 * smooth((r - 0.3) / 0.9)) * (1 - smooth((r - 1.12) / 0.33));
   }
   // 礼物：[x, z, 宽, 高, 深, 转角, 盒子颜色, 丝带颜色]
-  const GIFTS = [[0.88, 0.62, 0.34, 0.26, 0.30, 0.4, [220, 40, 50], [255, 205, 90]],
-    [-0.92, 0.52, 0.30, 0.22, 0.30, -0.3, [60, 110, 230], [225, 230, 245]],
-    [0.10, -1.12, 0.36, 0.30, 0.32, 0.2, [240, 190, 60], [220, 40, 50]],
-    [-0.28, 1.12, 0.26, 0.20, 0.26, 0.9, [40, 170, 110], [255, 225, 120]]];
+  // 礼物颜色：暖色一家（红、金、玫红、橙）+ 对比的丝带。不用蓝（和淡紫蓝的雪地混在一起）、不用绿（和树混在一起）
+  // —— 照 papercraft skill palettes.md 的规则：地面比上面的东西暗、淡；颜色淡的东西放在淡的地面上会看不见
+  const GIFTS = [[0.88, 0.62, 0.34, 0.26, 0.30, 0.4, [235, 45, 60], [255, 210, 95]],
+    [-0.92, 0.52, 0.30, 0.22, 0.30, -0.3, [255, 70, 160], [255, 235, 200]],
+    [0.10, -1.12, 0.36, 0.30, 0.32, 0.2, [255, 190, 50], [235, 45, 60]],
+    [-0.28, 1.12, 0.26, 0.20, 0.26, 0.9, [255, 120, 40], [255, 235, 200]]];
   const PER = 1600, gift = cloud(PER * GIFTS.length);
   {
     let i = 0;
@@ -181,7 +190,68 @@ export function createAsciiTree({ camera, container = document.body }) {
   // ---------- 字符网格 ----------
   let W, H, dpr, fs, cw, ch, cols, rows, N, unit = 100, bgGrad = null;
   let zb, chr, cr, cg, cb, mov, lay, hash, acc, cnt, bacc, stars = [];
-  const ci = new Int32Array(NF), pz = new Float32Array(NF), pl = new Float32Array(NF), pb = new Float32Array(NF);
+  // 「表面」层（树叶、树干、礼物、雪地）：先把点画进更细的小格，再按形状挑字
+  const NQ = NF + NT + gift.n + NGD;
+  const qt = new Uint8Array(NQ), qs = new Int32Array(NQ), qz = new Float32Array(NQ), qv = new Float32Array(NQ), qr = new Float32Array(NQ), qg = new Float32Array(NQ), qb = new Float32Array(NQ);
+  let SW = 0, SH = 0, subT, subE, blurV, subZ, subV, subR, subG, subB, subN, nq = 0;
+  const vec = new Float32Array(SK), ext = new Float32Array(SK);
+
+  // ---------- 每个字的「形状」：在 SX×SY 个小区域里各有多少墨（按整套可打印字里最浓的归一化） ----------
+  let edgeSet = null, fillSet = null;
+  function buildGlyphs() {
+    const w = Math.ceil(cw), h = ch, c = document.createElement('canvas'); c.width = w; c.height = h;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.font = `700 ${fs}px ${FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#fff';
+    const area = new Float32Array(SK);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) area[Math.min(SY - 1, y * SY / h | 0) * SX + Math.min(SX - 1, x * SX / w | 0)]++;
+    const shapeOf = (code) => {
+      const v = new Float32Array(SK); if (code === 32) return v;
+      g.clearRect(0, 0, w, h); g.fillText(STR[code], w / 2, h / 2);
+      const d = g.getImageData(0, 0, w, h).data;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const a = d[(y * w + x) * 4 + 3]; if (a) v[Math.min(SY - 1, y * SY / h | 0) * SX + Math.min(SX - 1, x * SX / w | 0)] += a / 255;
+      }
+      for (let k = 0; k < SK; k++) v[k] /= area[k];
+      return v;
+    };
+    let mx = 0; for (let k = 33; k < 127; k++) for (const x of shapeOf(k)) mx = Math.max(mx, x);
+    const makeSet = (list) => {
+      const codes = [32, ...list], V = new Float32Array(codes.length * SK), dens = [];
+      codes.forEach((code, n) => { const v = shapeOf(code); let m = 0; for (let k = 0; k < SK; k++) { V[n * SK + k] = v[k] / mx; m += v[k] / mx; } dens.push(m / SK); });
+      return { codes, V, dens, LUT: new Uint8Array(QL ** SK) };
+    };
+    edgeSet = makeSet(EDGE_GLYPHS); fillSet = makeSet(FILL_GLYPHS);
+  }
+  /** 边上：v（SK 个 0~1）→ 形状最像的字（结果存表，同样的输入只算一次） */
+  function pickGlyph(set, v) {
+    let key = 0; for (let k = SK - 1; k >= 0; k--) key = key * QL + Math.min(QL - 1, Math.max(0, v[k] * QL | 0));
+    let hit = set.LUT[key];
+    if (!hit) {
+      let best = 0, bd = 1e9, kk = key;
+      const q = []; for (let k = 0; k < SK; k++) { q.push(((kk % QL) + 0.5) / QL); kk = kk / QL | 0; }
+      for (let n = 0; n < set.codes.length; n++) {
+        let d = 0; for (let k = 0; k < SK; k++) { const e = q[k] - set.V[n * SK + k]; d += e * e; }
+        if (d < bd) { bd = d; best = n; }
+      }
+      hit = set.LUT[key] = best + 1;
+    }
+    return set.codes[hit - 1];
+  }
+  /** 里面：平均亮度 → 浓淡最接近的字 */
+  function pickFill(lum) {   // lum 0~1 → 均匀地分到一串由疏到密的字上（空格 . , : - = + * x #）
+    const n = fillSet.codes.length;
+    return fillSet.codes[Math.max(0, Math.min(n - 1, Math.round(Math.pow(Math.max(0, lum), 1.15) * (n - 1))))];
+  }
+  /** 把一个点（刚用 P 投影过）画进小格：value = 亮度 0~1，R/G/B = 颜色 */
+  let surfType = 0;   // 0 = 树叶/树干/雪地，1 = 礼物盒，2 = 丝带
+  function surf(value, R, G, B) {
+    const x = Math.floor(PX / cw * SX), y = Math.floor(PY / ch * SY);
+    if (x < 0 || y < 0 || x >= SW || y >= SH || PZ < -1e8) return;
+    const sIdx = y * SW + x;
+    qt[nq] = surfType; qs[nq] = sIdx; qz[nq] = PZ; qv[nq] = value; qr[nq] = R; qg[nq] = G; qb[nq] = B; nq++;
+    if (PZ > subZ[sIdx]) subZ[sIdx] = PZ;
+  }
+  const FOL_LO = [8, 58, 30], FOL_MID = [40, 150, 70], FOL_HI = [150, 235, 140];
 
   function resize() {
     dpr = Math.min(2, window.devicePixelRatio || 1); W = innerWidth; H = innerHeight;
@@ -194,6 +264,9 @@ export function createAsciiTree({ camera, container = document.body }) {
     zb = new Float32Array(N); chr = new Uint8Array(N); cr = new Float32Array(N); cg = new Float32Array(N); cb = new Float32Array(N);
     mov = new Uint8Array(N); lay = new Uint8Array(N); acc = new Float32Array(N); cnt = new Uint16Array(N); bacc = new Float32Array(N);
     hash = new Uint8Array(N); for (let i = 0; i < N; i++) hash[i] = Math.random() * 256;
+    SW = cols * SX; SH = rows * SY; const NSUB = SW * SH;
+    subT = new Uint8Array(NSUB); subE = new Uint8Array(NSUB); blurV = new Float32Array(NSUB); subZ = new Float32Array(NSUB); subV = new Float32Array(NSUB); subR = new Float32Array(NSUB); subG = new Float32Array(NSUB); subB = new Float32Array(NSUB); subN = new Float32Array(NSUB);
+    buildGlyphs();
     stars = [];
     for (let i = 0, n = Math.round(N * 0.014); i < n; i++) stars.push({ c: Math.random() * cols | 0, r: Math.random() * rows | 0, b: 0.25 + 0.5 * Math.random(),
       f: 0.4 + 1.6 * Math.random(), p: Math.random() * TAU, col: SPAL[Math.random() * 4 | 0], big: Math.random() < 0.06 });
@@ -258,15 +331,17 @@ export function createAsciiTree({ camera, container = document.body }) {
   const fbm = (x, y) => 0.5 * vn(x, y) + 0.3 * vn(x * 2.1 + 5.2, y * 2.1 + 1.3) + 0.2 * vn(x * 4.3 + 9.1, y * 4.3 + 7.7);
   function sky(t) {
     const gx0 = W * (W > H ? 0.75 : 0.72), gy0 = H * 0.2, gs = Math.min(W, H) * 0.58, tl = -0.45, ct = Math.cos(tl), st = Math.sin(tl);
-    const ns = 1 / (Math.max(W, H) * 0.2), drift = t * 0.012, spin = t * 0.04;
+    const ns = 1 / (Math.max(W, H) * 0.2), drift = t * 0.012, rot = t * 0.12, cr_ = Math.cos(rot), sr_ = Math.sin(rot);   // 银河慢慢转：约 52 秒一圈
     for (let r = 0; r < rows; r++) {
       const py = (r + 0.5) * ch;
       for (let c = 0; c < cols; c++) {
         const px = (c + 0.5) * cw, dx = (px - gx0) / gs, dy = (py - gy0) / gs;
         const u = dx * ct + dy * st, w = (-dx * st + dy * ct) / 0.42, rr = Math.hypot(u, w) + 1e-4;
         const n = fbm(px * ns + drift, py * ns - drift * 0.5);
-        const arm = Math.max(0, Math.cos(2 * (Math.atan2(w, u) - 2.3 * Math.log(rr)) - spin)) ** 2;
-        const arms = 1.3 * arm * Math.exp(-rr * 1.15) * smooth((rr - 0.04) / 0.2) * (0.55 + 0.7 * n);
+        // 在银河自己的平面里转（旋臂和上面的云纹一起转，不是只有花纹在滑）
+        const ur = u * cr_ + w * sr_, wr = -u * sr_ + w * cr_, ng = fbm(ur * 2.2 + 3.1, wr * 2.2 + 7.7);
+        const arm = Math.max(0, Math.cos(2 * (Math.atan2(wr, ur) - 2.3 * Math.log(rr)))) ** 2;
+        const arms = 1.3 * arm * Math.exp(-rr * 1.15) * smooth((rr - 0.04) / 0.2) * (0.55 + 0.7 * ng);
         const core = 1.3 * Math.exp(-((rr / 0.15) ** 2)) + 0.35 * Math.exp(-rr / 0.3);
         const g = arms + core, i = r * cols + c;
         if (g > 0.16) {
@@ -331,79 +406,115 @@ export function createAsciiTree({ camera, container = document.body }) {
     sky(t);
     const wph = (t - starBurstAt - 0.2) % 9, yw = lightsOn && t > starBurstAt + 0.2 && wph < 1.8 ? TOP + 0.1 - (TOP + 1.1) * wph / 1.4 : -99;
 
+    // ---------- 表面层：树叶、树干、礼物、雪地 → 小格 → 按形状挑字 ----------
+    nq = 0; subT.fill(0); subZ.fill(-1e9); subV.fill(0); subR.fill(0); subG.fill(0); subB.fill(0); subN.fill(0);
     // 树下一小圈雪
     for (let i = 0; i < NGD; i++) {
       const lum = gbase[i] * (0.85 + 0.3 * snow); if (lum < 0.05) continue;
-      P(gnd.x[i], gnd.y[i], gnd.z[i]); const c = cellC(), r = cellR();
-      const tw = gnd.tex[i] > 0.985 ? Math.sin(t * 2.3 + gnd.tex[i] * 900) : 0;
-      if (tw > 0.8) put(c, r, 42, 255, 255, 255, PZ, 0, 3);
-      else put(c, r, SNOWR[Math.min(5, lum * 7 | 0)], 165 * lum, 165 * lum, 232 * lum, PZ, 0, 3);
+      P(gnd.x[i], gnd.y[i], gnd.z[i]);
+      surf(lum * 0.62, 150, 152, 195);   // 雪地暗一点、淡一点，礼物才站得出来
     }
     // 树干
     for (let i = 0; i < NT; i++) {
       const d = shade(trunk.nx[i], trunk.ny[i], trunk.nz[i]); if (NZ < -0.2) continue;
       const lum = 0.22 + 0.78 * d; P(trunk.x[i], trunk.y[i], trunk.z[i]);
-      put(cellC(), cellR(), TRUNK[Math.min(4, lum * 5 | 0)], 140 * lum, 86 * lum, 48 * lum, PZ, 0, 4);
+      surf(lum * 0.8, 170, 110, 62);
     }
-    // 礼物（HTML 的四个彩色小盒）
+    // 礼物（HTML 的四个彩色小盒）：丝带比盒子亮一点，形状上就是一条线
     for (let i = 0; i < gift.n; i++) {
       const d = shade(gift.nx[i], gift.ny[i], gift.nz[i]); if (NZ < -0.05) continue;
       const k = gift.k[i], gi = k | 0, rib = k - gi > 0.1, col = GIFTS[gi][rib ? 7 : 6];
-      const lum = 0.28 + 0.72 * d; P(gift.x[i], gift.y[i], gift.z[i]);
-      put(cellC(), cellR(), rib ? 61 : RAMP[Math.min(9, lum * 10 | 0)], col[0] * lum, col[1] * lum, col[2] * lum, PZ, 0, 5);
+      const lum = 0.3 + 0.7 * d; P(gift.x[i], gift.y[i], gift.z[i]);
+      surfType = rib ? 2 : 1; surf(rib ? 1 : Math.min(1, 0.45 + lum * 0.6), col[0], col[1], col[2]); surfType = 0;
     }
-
-    // 树叶第 1 步：每个点落在哪一格、多亮、谁在最前面
+    // 树叶：亮度 = 光照 + 一点纹理 + 枝尖亮、靠里暗；开灯后一道光从上往下扫过、整体带暖金色
     for (let i = 0; i < NF; i++) {
-      ci[i] = -1; const y = fol.y[i];
-      const d = shade(fol.nx[i], fol.ny[i], fol.nz[i]); if (NZ < -0.35) continue;
-      P(fol.x[i], y, fol.z[i]); const c = cellC(), r = cellR();
-      if (c < 0 || r < 0 || c >= cols || r >= rows) continue;
-      const idx = r * cols + c;
-      ci[i] = idx; pz[i] = PZ;
-      pl[i] = 0.9 * (0.04 + 0.86 * d + 0.10 * fol.tex[i]) * (0.22 + 0.78 * smooth((fol.k[i] - 0.2) / 0.6));
-      pb[i] = yw > -90 ? 0.8 * Math.exp(-(((y - yw) / 0.09) ** 2)) : 0;   // 开灯后从上往下扫过的一道光
-      if (PZ > zb[idx]) { zb[idx] = PZ; lay[idx] = 1; }
-    }
-    // 第 2 步：每格把靠前的点平均，亮度才稳定
-    acc.fill(0); cnt.fill(0); bacc.fill(0);
-    for (let i = 0; i < NF; i++) {
-      const idx = ci[i]; if (idx < 0 || lay[idx] !== 1 || pz[i] < zb[idx] - 0.07) continue;
-      acc[idx] += pl[i]; bacc[idx] += pb[i]; cnt[idx]++;
-    }
-    const tick = t * 2 | 0;
-    for (let i = 0; i < N; i++) {
-      if (lay[i] !== 1) continue;
-      const lum = Math.min(1, acc[i] / cnt[i]), b = bacc[i] / cnt[i];
-      let R, G, B;
-      if (lum < 0.5) { const u = lum / 0.5; R = 8 + 32 * u; G = 58 + 92 * u; B = 30 + 40 * u; }
-      else { const u = (lum - 0.5) / 0.5; R = 40 + 110 * u; G = 150 + 85 * u; B = 70 + 70 * u; }
+      // 用平滑的圆锥法线算光（不用点上随机抖动的法线），亮度从受光面到背光面慢慢变 → 里面是平滑的浓淡，不是噪点
+      const y = fol.y[i], rr = Math.hypot(fol.x[i], fol.z[i]) || 1;
+      const d = shade(fol.x[i] / rr, 0.75, fol.z[i] / rr);   // 不按朝向剔除：被挡住的点交给深度测试（之前剔掉会在树中间留下洞）
+      P(fol.x[i], y, fol.z[i]);
+      const lum = Math.min(1, (0.08 + 0.86 * d + 0.06 * fol.tex[i]) * (0.35 + 0.65 * smooth((fol.k[i] - 0.15) / 0.7)));
+      const b = yw > -90 ? 0.8 * Math.exp(-(((y - yw) / 0.09) ** 2)) : 0;
+      const u = 0.3 + 0.7 * lum;                      // 颜色不要跟着亮度一起变太暗（暗的地方靠字变稀来表现）
+      const A = u < 0.6 ? FOL_LO : FOL_MID, Bc = u < 0.6 ? FOL_MID : FOL_HI, f = u < 0.6 ? u / 0.6 : (u - 0.6) / 0.4;
+      let R = A[0] + (Bc[0] - A[0]) * f, G = A[1] + (Bc[1] - A[1]) * f, B = A[2] + (Bc[2] - A[2]) * f;
       R += (230 - R) * b; G += (255 - G) * b; B += (235 - B) * b;
-      // 开灯后：树叶被小灯照成暖金色（像 3D 版那样满树金光）
       const wg = 0.45 * glow * (0.35 + 0.65 * lum);
       R += (255 - R) * wg; G += (214 - G) * wg; B += (140 - B) * wg;
-      const lvl = Math.min(9, lum * 10 | 0);
-      chr[i] = (hash[i] + tick) % 11 === 0 ? ALT[lvl] : RAMP[lvl];
-      cr[i] = R; cg[i] = G; cb[i] = B; acc[i] = lum; bacc[i] = b;
+      surf(Math.min(1, lum + 0.5 * b), R, G, B);
     }
-    // 轮廓：树的外边和每层的下沿，用顺着边的线条字符，带一点霜白（下雪时更白）
+    // 每个小格只算最前面那一层（后面的点被挡住）
+    for (let n = 0; n < nq; n++) {
+      const j = qs[n]; if (qz[n] < subZ[j] - 0.07) continue;
+      if (qt[n]) subT[j] = qt[n];
+      subV[j] += qv[n]; subR[j] += qr[n]; subG[j] += qg[n]; subB[j] += qb[n]; subN[j]++;
+    }
+    for (let j = 0; j < SW * SH; j++) if (subN[j]) { const k = 1 / subN[j]; subV[j] *= k; subR[j] *= k; subG[j] *= k; subB[j] *= k; subN[j] = 1; }
+    // 补洞：空的小格如果上下左右至少 3 个有东西（而且差不多一样远），就用它们的平均
+    for (let y = 1; y < SH - 1; y++) for (let x = 1; x < SW - 1; x++) {
+      const j = y * SW + x; if (subN[j]) continue;
+      let m = 0, v_ = 0, R = 0, G = 0, B = 0, z = -1e9;
+      for (const o of [j - 1, j + 1, j - SW, j + SW]) if (subN[o] === 1) { m++; v_ += subV[o]; R += subR[o]; G += subG[o]; B += subB[o]; z = Math.max(z, subZ[o]); }
+      if (m >= 3) { subV[j] = v_ / m; subR[j] = R / m; subG[j] = G / m; subB[j] = B / m; subZ[j] = z; subN[j] = 2; }
+    }
+    // 抹平：点云本身有随机的亮暗（纹理），直接挑字的话每格形状乱跳。只和「差不多一样远」的邻居平均（不会把轮廓抹掉）
+    blurV.set(subV); subE.fill(0);
+    for (let y = 1; y < SH - 1; y++) for (let x = 1; x < SW - 1; x++) {
+      const j = y * SW + x; if (!subN[j]) continue;
+      let a = subV[j] * 2, w = 2;
+      for (const o of [j - 1, j + 1, j - SW, j + SW, j - SW - 1, j - SW + 1, j + SW - 1, j + SW + 1]) if (subN[o] && Math.abs(subZ[o] - subZ[j]) < 0.1) { a += subV[o]; w++; }
+      blurV[j] = a / w;
+    }
+    subV.set(blurV);
+    // 层次：上面一层的下沿盖在下面一层前面（深度突然变近）→ 下面紧挨着的小格压暗，像一道阴影线，树一层层分得开
+    for (let y = SH - 1; y >= 1; y--) for (let x = 0; x < SW; x++) {
+      const j = y * SW + x, up = j - SW;
+      if (subN[j] && subN[up] && subZ[up] > subZ[j] + 0.2) { subV[j] *= 0.2; if (y + 1 < SH && subN[j + SW]) subV[j + SW] *= 0.5; }
+    }
+    // 每个字格：取 SX×SY 个小格的亮度 → 方向对比增强（和格子外面相邻的小格比）→ 整体对比增强 → 挑字
     for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-      const i = r * cols + c; if (lay[i] !== 1) continue;
-      const z = zb[i]; let gx = 0, gy = 0, open = false;
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-        if (!dx && !dy) continue;
-        const rr = r + dy, cc = c + dx; let w = 0;
-        if (rr >= 0 && rr < rows && cc >= 0 && cc < cols) { const j = rr * cols + cc; if (lay[j] === 1 && zb[j] > z - 0.16) w = 1; }
-        if (!w && (!dx || !dy)) open = true;
-        gx += w * dx; gy += w * dy;
+      const i = r * cols + c, x0 = c * SX, y0 = r * SY;
+      let cov = 0, front = -1e9, R = 0, G = 0, B = 0, m = 0, edge = false, lo = 9, hi = 0, mean = 0;
+      for (let ky = 0; ky < SY; ky++) for (let kx = 0; kx < SX; kx++) {
+        const j = (y0 + ky) * SW + x0 + kx, k = ky * SX + kx;
+        if (subN[j]) { cov++; vec[k] = Math.min(1, subV[j] * GAIN); front = Math.max(front, subZ[j]); R += subR[j]; G += subG[j]; B += subB[j]; if (subE[j]) edge = true; }
+        else vec[k] = 0;
       }
-      if (!open || (!gx && !gy)) continue;
-      const px = gx / cw, py = gy / ch;
-      let code = slopeChar(py, px);
-      if (code === 45 && py < 0) code = 95;
-      const lum = Math.max(0.55, acc[i] + 0.2), b = Math.max(bacc[i], 0.35 * snow);
-      chr[i] = code;
-      cr[i] = (182 + (255 - 182) * b) * lum; cg[i] = (238 + 17 * b) * lum; cb[i] = (205 + 50 * b) * lum;
+      if (!cov || front <= zb[i]) continue;
+      for (let k = 0; k < SK; k++) { lo = Math.min(lo, vec[k]); hi = Math.max(hi, vec[k]); mean += vec[k] / SK; }
+      if (cov < SK || hi - lo > 0.6) edge = true;
+      // 礼物格：只用礼物自己的颜色（不和旁边的雪、树叶平均），字密一点、亮一点；丝带用 =
+      let gN = 0, rN = 0, gR = 0, gG = 0, gB = 0;
+      for (let ky = 0; ky < SY; ky++) for (let kx = 0; kx < SX; kx++) {
+        const j = (y0 + ky) * SW + x0 + kx; if (!subN[j] || !subT[j]) continue;
+        gN++; if (subT[j] === 2) rN++; gR += subR[j]; gG += subG[j]; gB += subB[j];
+      }
+      if (gN * 2 >= cov) {
+        gR /= gN; gG /= gN; gB /= gN;
+        const code = rN >= gN * 0.6 ? 61 : edge && cov < SK ? pickGlyph(edgeSet, vec) : pickFill(Math.max(0.95, mean / GAIN));
+        zb[i] = front + 0.02; chr[i] = code === 32 ? 46 : code; cr[i] = gR; cg[i] = gG; cb[i] = gB; mov[i] = 0; lay[i] = 5; acc[i] = 1;
+        continue;
+      }
+      R /= cov; G /= cov; B /= cov;
+      if (!edge) { zb[i] = front; chr[i] = pickFill(mean / GAIN); cr[i] = R; cg[i] = G; cb[i] = B; mov[i] = 0; lay[i] = 1; acc[i] = 1; continue; }
+      // 方向对比：每个小区域和它外侧紧挨着的小格（别的字格里）比，外面更亮 → 这里压暗，边界更清楚
+      for (let ky = 0; ky < SY; ky++) for (let kx = 0; kx < SX; kx++) {
+        const k = ky * SX + kx, X = x0 + kx, Y = y0 + ky; let M = vec[k];
+        const look = (xx, yy) => { if (xx >= 0 && yy >= 0 && xx < SW && yy < SH) { const j = yy * SW + xx; if (subN[j]) M = Math.max(M, Math.min(1, subV[j] * GAIN)); } };
+        if (kx === 0) look(X - 1, Y); if (kx === SX - 1) look(X + 1, Y);
+        if (ky === 0) look(X, Y - 1); if (ky === SY - 1) look(X, Y + 1);
+        ext[k] = M > 0 ? Math.pow(vec[k] / M, DIR_EXP) * M : 0;
+      }
+      for (let k = 0; k < SK; k++) m = Math.max(m, ext[k]);
+      for (let k = 0; k < SK; k++) vec[k] = m > 0 ? Math.pow(ext[k] / m, GLOBAL_EXP) * m : 0;
+      const code = pickGlyph(edgeSet, vec);
+      if (cov < SK) { const f = 0.12 + 0.4 * snow; R += (235 - R) * f; G += (245 - G) * f; B += (255 - B) * f; }   // 边上带一点霜白，下雪时更白
+      zb[i] = front; chr[i] = code; cr[i] = R; cg[i] = G; cb[i] = B; mov[i] = 0; lay[i] = 1; acc[i] = cov / SK;
+    }
+    // 雪地里偶尔一闪的小星
+    for (let i = 0; i < NGD; i++) {
+      if (gnd.tex[i] <= 0.985 || gbase[i] < 0.05) continue;
+      if (Math.sin(t * 2.3 + gnd.tex[i] * 900) > 0.8) { P(gnd.x[i], gnd.y[i], gnd.z[i]); put(cellC(), cellR(), 42, 255, 255, 255, PZ + 0.02, 0, 3); }
     }
 
     // 3D 模型的装饰：白色蝴蝶结、金球（挪到字符树的表面）、香槟色礼物 + 丝带、灯笼 + 蜡烛
