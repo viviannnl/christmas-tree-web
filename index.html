@@ -4,6 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Christmas Tree 🎄</title>
+  <!-- ASCII 风格用的等宽字体（和用户的 ASCII Christmas Tree.html 一样） -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@700&display=swap" rel="stylesheet">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎄</text></svg>">
   <style>
     :root {
@@ -16,7 +20,7 @@
     html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0806; }
     body { font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--gold); -webkit-font-smoothing: antialiased; }
     #scene { display: block; }
-    #ui { position: fixed; inset: 0; pointer-events: none; }
+    #ui { position: fixed; inset: 0; pointer-events: none; z-index: 1; }   /* 在 ASCII 字符树的画布上面 */
 
     /* 加载 */
     #loading { position: fixed; inset: 0; z-index: 5; background: #0b0806; transition: opacity .9s ease; }   /* 加载时的黑色遮罩，没有文字 */

@@ -33,6 +33,7 @@ const REPLAY = params.get('replay');
 const SPEED = Number(params.get('speed') ?? 1);
 const STILL = params.has('still'); // 关掉自动旋转（测试截图用，保证每张图视角一样）
 const NOCAM = params.has('nocam'); // 不开摄像头和麦克风（截图检查画面用，只用键盘 L/S/O/H）
+const STYLE = params.get('style'); // 画面风格：original / ascii（键盘 V 切换）
 
 const bus = createEventBus({ historyLimit: CONFIG.debug.eventHistory });
 const store = createStore();
@@ -43,6 +44,7 @@ const loading = document.getElementById('loading');
 
 // ---------- 3D 场景 + 渲染循环（和手势识别互相独立） ----------
 const view = createScene(document.body);
+if (STYLE) view.setStyle(STYLE);
 const effects = [];
 // 转镜头：鼠标拖动（上下左右）、滚轮缩放、键盘方向键。自己转的时候先停下自动旋转，松手 4 秒后再继续
 const AUTO_ROTATE_RESUME_MS = 4000;
@@ -66,6 +68,9 @@ view.renderer.setAnimationLoop((now) => {
   view.controls.update();
   view.env.update(dt);
   for (const e of effects) e.update(dt);
+  // ASCII 风格：字符树跟着同一套状态走（开灯、下雪、灯带长到几成、颜色）
+  view.asciiTree.sync({ state: store.getState(), garland: effects.find((e) => e.name === 'garland')?.stats().grownFraction ?? 0 });
+  view.asciiTree.update(dt);
   view.render();
   frames++;
   if (now - fpsWindow >= 1000) {
@@ -158,6 +163,7 @@ function onKey(e) {
   }
   if (e.repeat) return;
   if (k === 'c') { panel.toggle(); return; }
+  if (k === 'v') { const i = view.STYLES.indexOf(view.style); view.setStyle(view.STYLES[(i + 1) % view.STYLES.length]); return; }
   if (k === 'r') { lifecycle.reset(); return; }
   if (k === 'p' && REPLAY) { input.togglePause?.(); return; }
   // 'T' 预留给第二阶段（空中画星星），第一阶段不使用
@@ -175,6 +181,7 @@ function getPerformance() {
   const stat = (name) => effects.find((e) => e.name === name)?.stats() ?? {};
   return {
     fps: Math.round(fps * 10) / 10,
+    style: view.style,
     recognitionFps: input.getStatus().recognitionFps ?? 0,
     renderer: { geometries: info.memory.geometries, textures: info.memory.textures, calls: info.render.calls, triangles: info.render.triangles, programs: info.programs?.length ?? 0 },
     heapMB: performance.memory ? Math.round((performance.memory.usedJSHeapSize / 1048576) * 10) / 10 : null,
@@ -213,7 +220,8 @@ if (DEBUG) {
   debug = createDebug({ root: ui, overlay: panel.overlay, store, bus, getPerformance, getCameraStatus });
   lifecycle.register('debug', { start: () => debug.start() });
 }
-lifecycle.register('scene', { reset: () => { view.resetView(); heldArrows.clear(); autoRotatePausedUntil = 0; }, dispose: () => view.dispose() });
+bus.on('heart', () => view.asciiTree.heart());
+lifecycle.register('scene', { reset: () => { view.asciiTree.reset(); view.resetView(); heldArrows.clear(); autoRotatePausedUntil = 0; }, dispose: () => view.dispose() });
 // 摄像头在后台启动：等待用户授权时不能挡住其他模块。
 // 回放要等圣诞树加载好再开始，否则开头的帧会被丢掉。
 // 麦克风在摄像头准备好之后再请求（打响指需要两者配合；没有摄像头就不用麦克风）

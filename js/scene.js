@@ -12,6 +12,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { createEnvironment } from './environment.js';
 import { applyGiftMaterials } from './giftMaterials.js';
 import { createNeedles } from './needles.js';
+import { createAsciiTree } from './styles/asciiTree.js';
 
 export const MODEL_URL = 'christmas_tree.glb';
 /** 属于「圣诞树 + 礼物」的物体（用来对准镜头） */
@@ -89,6 +90,16 @@ export function createScene(container) {
   composer.addPass(renderPass);
   composer.addPass(bloom);
   composer.addPass(outputPass);
+  // 风格：'original'（原版 3D）或 'ascii'（照用户的 ASCII Christmas Tree.html 画的字符树，用同一个镜头，盖在 3D 画面上面）
+  const asciiTree = createAsciiTree({ camera, container });
+  const STYLES = ['original', 'ascii'];
+  let style = 'original';
+  function setStyle(name) {
+    if (!STYLES.includes(name)) return style;
+    style = name;
+    asciiTree.setActive(name === 'ascii');
+    return style;
+  }
 
   function onResize() {
     camera.aspect = innerWidth / innerHeight;
@@ -150,6 +161,8 @@ export function createScene(container) {
           // 彩球往外挪一点，挂在针叶表面上（不然会被针叶片挡住）
           model.traverse((o) => { if (o.isMesh && /^Ornaments_/.test(o.name)) pushComponentsOut(o, 0.07); });
         }
+        // ASCII 风格：把 3D 模型的装饰（蝴蝶结、金球、礼物、灯笼）加到字符树上（?decor=0 = 只要 HTML 原样的树）
+        if (new URLSearchParams(location.search).get('decor') !== '0') asciiTree.setDecor(model, THREE);
         resolve({
           model, box, bulbs, branches, tufts, needles,
           // 小灯泡也往外挪一点，挂在针叶表面上
@@ -170,6 +183,7 @@ export function createScene(container) {
 
   function render() {
     renderer.info.reset();
+    if (style === 'ascii') return;   // 字符树自己画在 2D canvas 上，3D 画面被盖住了，不用再渲染
     composer.render();
   }
 
@@ -183,13 +197,14 @@ export function createScene(container) {
     env.dispose();
     bloom.dispose();
     outputPass.dispose();
+    asciiTree.dispose();
     composer.dispose();
     renderer.setAnimationLoop(null);
     renderer.dispose();
     renderer.domElement.remove();
   }
 
-  return { THREE, renderer, scene, camera, controls, composer, bloom, treeGlow, env, load, render, resetView, orbit, dispose };
+  return { THREE, renderer, scene, camera, controls, composer, bloom, treeGlow, env, asciiTree, STYLES, setStyle, get style() { return style; }, load, render, resetView, orbit, dispose };
 }
 
 /** 释放一个物体树下所有几何体、材质、贴图 */
