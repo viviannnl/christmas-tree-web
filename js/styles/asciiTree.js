@@ -189,6 +189,7 @@ export function createAsciiTree({ camera, container = document.body }) {
 
   // ---------- 字符网格 ----------
   let W, H, dpr, fs, cw, ch, cols, rows, N, unit = 100, bgGrad = null;
+  const halo = { x: 0, y: 0, r: 0, a: 0, col: [255, 228, 150] };   // 星星背后的光晕（像灯塔的灯）
   let zb, chr, cr, cg, cb, mov, lay, hash, acc, cnt, bacc, stars = [];
   // 「表面」层（树叶、树干、礼物、雪地）：先把点画进更细的小格，再按形状挑字
   const NQ = NF + NT + gift.n + NGD;
@@ -596,11 +597,34 @@ export function createAsciiTree({ camera, container = document.body }) {
 
     // 星星：一直亮着、慢慢呼吸；开灯时爆一下 + 甩出火花
     P(0, TOP + 0.06, 0); const sc = cellC(), sr = cellR(), sx = PX, sy = PY;
+    halo.a = 0;
     if (PZ > -1e8) {
       const sa_ = t - starBurstAt;
       const pulse = 0.5 + 0.5 * Math.sin(t * 2.2), flash = Math.max(0, 1 - sa_ / 0.8);
       const s = Math.min(1.5, 0.75 + 0.25 * pulse + flash), lv = Math.round(2 + 1.5 * pulse + 3 * flash), lh = Math.round(lv * 1.8);
       const SG = mixc([255, 228, 150], [255, 170, 210], love * 0.6);
+      // 光晕：画在背景上、字的下面；平时淡淡地呼吸，开灯后更大更亮，开灯那一下闪一下
+      halo.x = sx; halo.y = sy; halo.col = SG;
+      halo.r = cw * (8 + 3 * glow + 1.5 * pulse + 6 * flash);
+      halo.a = Math.min(0.7, 0.2 + 0.07 * pulse + 0.09 * glow + 0.35 * flash);
+      // 光束：开灯后两道暗暗的光像灯塔一样绕着树尖慢慢扫（约 10 秒一圈），越远越淡、越散
+      if (glow > 0.02) {
+        const STAR_Y = TOP + 0.06, ang = t * 0.63, L = 1.7;
+        for (let k = 0; k < 2; k++) {
+          const a0 = ang + k * Math.PI, dx = Math.cos(a0), dz = Math.sin(a0);
+          P(dx * 0.1, STAR_Y, dz * 0.1); const x0 = PX, y0 = PY;
+          P(dx * 0.3, STAR_Y, dz * 0.3); const ln = slopeChar(PX - x0, y0 - PY);
+          for (let d = 0.16; d < L; d += 0.045) {
+            const f = glow * 0.9 * (1 - d / L) ** 1.2;
+            const wd = d * 0.14;                       // 光束越远越宽
+            for (const o of [0, -wd, wd]) {
+              P(dx * d - dz * o, STAR_Y, dz * d + dx * o); if (PZ < -1e8) continue;
+              const core = o === 0, k2 = core ? f : f * 0.55;
+              put(cellC(), cellR(), core && d < L * 0.55 ? ln : 46, SG[0] * k2, SG[1] * k2, SG[2] * k2, PZ, 1, 2);
+            }
+          }
+        }
+      }
       const arm = (dx, dy, len, code) => { for (let j = 1; j <= len; j++) { const f = (1 - j / (len + 1)) * s; top(sc + dx * j, sr + dy * j, code, SG[0] * f, SG[1] * f, SG[2] * f, 0); } };
       arm(1, 0, lh, 45); arm(-1, 0, lh, 45); arm(0, 1, lv, 124); arm(0, -1, lv, 124);
       const dg = Math.max(1, Math.round(lv * 0.55));
@@ -635,6 +659,16 @@ export function createAsciiTree({ camera, container = document.body }) {
       tx.fillStyle = col(i); tx.fillText(STR[chr[i]], (c + 0.5) * cw, (r + 0.5) * ch);
     }
     ctx.drawImage(trail, 0, 0, W, H);
+    if (halo.a > 0.005 && halo.r > 1) {          // 星星的光晕（加在背景和拖尾层上面、清晰的字下面；拖尾层是不透明的黑底，放它下面会被盖住）
+      const [hr, hg, hb] = halo.col.map(v => Math.min(255, v) | 0);
+      const hgr = ctx.createRadialGradient(halo.x, halo.y, 0, halo.x, halo.y, halo.r);
+      hgr.addColorStop(0, `rgba(${hr},${hg},${hb},${halo.a})`);
+      hgr.addColorStop(0.3, `rgba(${hr},${hg},${hb},${halo.a * 0.5})`);
+      hgr.addColorStop(1, `rgba(${hr},${hg},${hb},0)`);
+      ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = hgr;
+      ctx.fillRect(halo.x - halo.r, halo.y - halo.r, halo.r * 2, halo.r * 2);
+      ctx.globalCompositeOperation = 'source-over';
+    }
     for (let r = 0, i = 0; r < rows; r++) for (let c = 0; c < cols; c++, i++) {
       if (!chr[i] || mov[i]) continue;
       ctx.fillStyle = col(i); ctx.fillText(STR[chr[i]], (c + 0.5) * cw, (r + 0.5) * ch);
