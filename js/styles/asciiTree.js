@@ -20,6 +20,8 @@ const SX = 2, SY = 3, SK = SX * SY, QL = 8;               // QL：查表时每�
 // 两套字：里面按亮度用一串由疏到密的字（像 p5.asciify 的亮度层）；边上（轮廓、每层下沿、格子里亮暗突然变化）按形状挑线条字
 const EDGE_GLYPHS = [...".,'-_~^|/\\()"].map(C), FILL_GLYPHS = [...".,:-=+*x#"].map(C);   // @ 留给彩球
 const DIR_EXP = 2.2, GLOBAL_EXP = 1.6, GAIN = 0.5;          // 方向对比增强、整体对比增强的指数；亮度放大
+/** 固定种子的随机数（mulberry32）：同一个种子每次给出同样的一串数 → 星星不会因为改窗口大小而乱跳，截图可以逐像素对比 */
+const seeded = (a) => () => { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const smooth = (x) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
 
 // ---------- 场景（HTML 的单位：地面 y = -1，树尖 1.30），只建一次 ----------
@@ -195,6 +197,9 @@ export function createAsciiTree({ camera, container = document.body }) {
   const NQ = NF + NT + gift.n + NGD;
   const qt = new Uint8Array(NQ), qs = new Int32Array(NQ), qz = new Float32Array(NQ), qv = new Float32Array(NQ), qr = new Float32Array(NQ), qg = new Float32Array(NQ), qb = new Float32Array(NQ);
   let SW = 0, SH = 0, subT, subE, blurV, subZ, subV, subR, subG, subB, subN, nq = 0;
+  // 调试视图（?view=value / depth / type / edge）：一次只看一步，画面不对时能看出是哪一步出的问题
+  const VIEW = new URLSearchParams(location.search).get('view');
+  let dbgK;   // 每个字格是怎么挑的字：0 没有表面，1 里面（密度阶梯），2 边（形状匹配），3 礼物
   const vec = new Float32Array(SK), ext = new Float32Array(SK);
 
   // ---------- 每个字的「形状」：在 SX×SY 个小区域里各有多少墨（按整套可打印字里最浓的归一化） ----------
@@ -262,15 +267,19 @@ export function createAsciiTree({ camera, container = document.body }) {
     fs = Math.round(Math.min(15, Math.max(9, H / 66)));
     ctx.font = `700 ${fs}px ${FONT}`; cw = ctx.measureText('M').width || fs * 0.6; ch = Math.round(fs * 1.15);
     cols = Math.ceil(W / cw); rows = Math.ceil(H / ch); N = cols * rows;
-    zb = new Float32Array(N); chr = new Uint8Array(N); cr = new Float32Array(N); cg = new Float32Array(N); cb = new Float32Array(N);
+    zb = new Float32Array(N); dbgK = new Uint8Array(N); chr = new Uint8Array(N); cr = new Float32Array(N); cg = new Float32Array(N); cb = new Float32Array(N);
     mov = new Uint8Array(N); lay = new Uint8Array(N); acc = new Float32Array(N); cnt = new Uint16Array(N); bacc = new Float32Array(N);
-    hash = new Uint8Array(N); for (let i = 0; i < N; i++) hash[i] = Math.random() * 256;
+    const rh = seeded(1225); hash = new Uint8Array(N); for (let i = 0; i < N; i++) hash[i] = rh() * 256;
     SW = cols * SX; SH = rows * SY; const NSUB = SW * SH;
     subT = new Uint8Array(NSUB); subE = new Uint8Array(NSUB); blurV = new Float32Array(NSUB); subZ = new Float32Array(NSUB); subV = new Float32Array(NSUB); subR = new Float32Array(NSUB); subG = new Float32Array(NSUB); subB = new Float32Array(NSUB); subN = new Float32Array(NSUB);
     buildGlyphs();
     stars = [];
-    for (let i = 0, n = Math.round(N * 0.014); i < n; i++) stars.push({ c: Math.random() * cols | 0, r: Math.random() * rows | 0, b: 0.25 + 0.5 * Math.random(),
-      f: 0.4 + 1.6 * Math.random(), p: Math.random() * TAU, col: SPAL[Math.random() * 4 | 0], big: Math.random() < 0.06 });
+    // 星星的位置按屏幕的比例存（0~1），用固定种子：改窗口大小时同一颗星还在同一个地方，只是多几颗少几颗
+    const rs = seeded(20261205);
+    for (let i = 0, n = Math.round(N * 0.014); i < n; i++) {
+      const u = rs(), w = rs(), b = 0.25 + 0.5 * rs(), f = 0.4 + 1.6 * rs(), p = rs() * TAU, col = SPAL[rs() * 4 | 0], big = rs() < 0.06;
+      stars.push({ c: u * cols | 0, r: w * rows | 0, b, f, p, col, big });
+    }
     bgGrad = ctx.createRadialGradient(W * 0.68, H * 0.26, 0, W * 0.68, H * 0.26, Math.max(W, H) * 0.85);
     bgGrad.addColorStop(0, '#1a0f3a'); bgGrad.addColorStop(0.45, '#0d0822'); bgGrad.addColorStop(1, '#040209');
     tx.setTransform(1, 0, 0, 1, 0, 0); tx.fillStyle = '#000'; tx.fillRect(0, 0, trail.width, trail.height);
@@ -393,16 +402,18 @@ export function createAsciiTree({ camera, container = document.body }) {
     rainbow = state.garlandColor === 'rainbow';
   }
   /** 比心：飘起几颗 ASCII 爱心，小灯变粉 4 秒 */
+  let heartRng = seeded(14);           // 爱心的随机位置也用固定种子（reset 时重新开始，同样的操作得到同样的画面）
   function heart() {
     loveUntil = t + 4;
     for (let i = 0; i < 6; i++) {
-      hearts.push({ t0: t + i * 0.12, x: (Math.random() - 0.5) * 2.4, y: 0.3 + Math.random() * 0.9, z: (Math.random() - 0.5) * 0.6 + 0.9,
-        size: Math.random(), vy: 0.22 + Math.random() * 0.15, life: 3.2 + Math.random() * 1.2, ph: Math.random() * TAU });
+      hearts.push({ t0: t + i * 0.12, x: (heartRng() - 0.5) * 2.4, y: 0.3 + heartRng() * 0.9, z: (heartRng() - 0.5) * 0.6 + 0.9,
+        size: heartRng(), vy: 0.22 + heartRng() * 0.15, life: 3.2 + heartRng() * 1.2, ph: heartRng() * TAU });
     }
   }
 
   // ---------- 一帧 ----------
   function frame() {
+    if (VIEW) dbgK.fill(0);
     zb.fill(-1e9); chr.fill(0); mov.fill(0); lay.fill(0);
     sky(t);
     const wph = (t - starBurstAt - 0.2) % 9, yw = lightsOn && t > starBurstAt + 0.2 && wph < 1.8 ? TOP + 0.1 - (TOP + 1.1) * wph / 1.4 : -99;
@@ -482,6 +493,7 @@ export function createAsciiTree({ camera, container = document.body }) {
         else vec[k] = 0;
       }
       if (!cov || front <= zb[i]) continue;
+      if (VIEW) dbgK[i] = 1;
       for (let k = 0; k < SK; k++) { lo = Math.min(lo, vec[k]); hi = Math.max(hi, vec[k]); mean += vec[k] / SK; }
       if (cov < SK || hi - lo > 0.6) edge = true;
       // 礼物格：只用礼物自己的颜色（不和旁边的雪、树叶平均），字密一点、亮一点；丝带用 =
@@ -493,6 +505,7 @@ export function createAsciiTree({ camera, container = document.body }) {
       if (gN * 2 >= cov) {
         gR /= gN; gG /= gN; gB /= gN;
         const code = rN >= gN * 0.6 ? 61 : edge && cov < SK ? pickGlyph(edgeSet, vec) : pickFill(Math.max(0.95, mean / GAIN));
+        if (VIEW) dbgK[i] = 3;
         zb[i] = front + 0.02; chr[i] = code === 32 ? 46 : code; cr[i] = gR; cg[i] = gG; cb[i] = gB; mov[i] = 0; lay[i] = 5; acc[i] = 1;
         continue;
       }
@@ -510,6 +523,7 @@ export function createAsciiTree({ camera, container = document.body }) {
       for (let k = 0; k < SK; k++) vec[k] = m > 0 ? Math.pow(ext[k] / m, GLOBAL_EXP) * m : 0;
       const code = pickGlyph(edgeSet, vec);
       if (cov < SK) { const f = 0.12 + 0.4 * snow; R += (235 - R) * f; G += (245 - G) * f; B += (255 - B) * f; }   // 边上带一点霜白，下雪时更白
+      if (VIEW) dbgK[i] = 2;
       zb[i] = front; chr[i] = code; cr[i] = R; cg[i] = G; cb[i] = B; mov[i] = 0; lay[i] = 1; acc[i] = cov / SK;
     }
     // 雪地里偶尔一闪的小星
@@ -646,7 +660,35 @@ export function createAsciiTree({ camera, container = document.body }) {
     }
   }
 
+  /** 调试视图：value = 每个小格的亮度（挑字之前的输入），depth = 小格的远近，type = 礼物 / 丝带 / 其他表面，
+   *  edge = 每个字格走的是哪条路（灰 = 里面用密度阶梯，青 = 边上用形状匹配，橙 = 礼物）。只画表面，不画星星、灯、雪 */
+  function renderDebug() {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+    const sw = cw / SX, sh = ch / SY;
+    if (VIEW === 'edge') {
+      ctx.font = `700 ${fs}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const COL = [null, 'rgb(120,120,130)', 'rgb(90,255,230)', 'rgb(255,150,60)'];
+      for (let r = 0, i = 0; r < rows; r++) for (let c = 0; c < cols; c++, i++) {
+        const k = dbgK[i]; if (!k || !chr[i] || lay[i] === 9) continue;
+        ctx.fillStyle = COL[k]; ctx.fillText(STR[chr[i]], (c + 0.5) * cw, (r + 0.5) * ch);
+      }
+      return;
+    }
+    let zmin = 1e9, zmax = -1e9;
+    if (VIEW === 'depth') for (let j = 0; j < SW * SH; j++) if (subN[j]) { zmin = Math.min(zmin, subZ[j]); zmax = Math.max(zmax, subZ[j]); }
+    for (let y = 0, j = 0; y < SH; y++) for (let x = 0; x < SW; x++, j++) {
+      if (!subN[j]) continue;
+      let col;
+      if (VIEW === 'depth') { const g = 40 + 215 * (subZ[j] - zmin) / Math.max(1e-6, zmax - zmin) | 0; col = `rgb(${g},${g},${g})`; }
+      else if (VIEW === 'type') col = subT[j] === 2 ? 'rgb(255,220,60)' : subT[j] === 1 ? 'rgb(235,60,70)' : 'rgb(70,90,80)';
+      else { const g = Math.min(255, subV[j] * GAIN * 255) | 0; col = `rgb(${g},${g},${g})`; }
+      ctx.fillStyle = col; ctx.fillRect(x * sw, y * sh, sw + 0.5, sh + 0.5);
+    }
+  }
+
   function render() {
+    if (VIEW) { renderDebug(); return; }
     tx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     tx.globalCompositeOperation = 'source-over'; tx.fillStyle = 'rgba(0,0,0,0.55)'; tx.fillRect(0, 0, W, H);
     ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1; ctx.fillStyle = bgGrad; ctx.fillRect(0, 0, W, H);
@@ -842,14 +884,77 @@ export function createAsciiTree({ camera, container = document.body }) {
     }
   }
 
+  // ---------- 入场动画：黑屏光标 → 扫描线从下往上「解码」出整个画面 → 扫到树尖时星星点燃 + 一圈字符冲击波 ----------
+  const INTRO_LEN = 4.4, SCAN_FROM = 0.8, SCAN_TO = 3.1, BAND = 4;
+  const SCRAMBLE = '*+=-:/\\|x#%<>^~'.split('').map((ch) => ch.charCodeAt(0));
+  let introAt = -99, introWait = false, ignited = true, igniteAt = -99;
+  const ihash = (n) => { n = (n ^ 61) ^ (n >>> 16); n = Math.imul(n, 9); n ^= n >>> 4; n = Math.imul(n, 0x27d4eb2d); return (n ^ (n >>> 15)) >>> 0; };
+  function introMask() {
+    const it = introWait ? 0 : t - introAt;
+    const ringAge = t - igniteAt;
+    if (!introWait && it > INTRO_LEN && ringAge > 1.6) return;
+    P(0, GROUND, 0); const bc = cellC(), br = cellR();
+    P(0, TOP + 0.06, 0); const sx = PX, sy = PY, starRow = cellR();
+    if (introWait || it <= INTRO_LEN) {
+      // 扫描线的位置（行号）：它下面的行已经解码好，上面的还是黑的
+      const p = introWait ? 0 : smooth(Math.min(1, Math.max(0, (it - SCAN_FROM) / (SCAN_TO - SCAN_FROM))));
+      const scan = rows + 2 - (rows + 2 + BAND + 2) * p;
+      if (!ignited && scan <= starRow + 0.5) { ignited = true; igniteAt = t; starBurstAt = t; }
+      if (!ignited) halo.a = 0;
+      const tick = Math.floor(t * 18);
+      for (let r = 0, i = 0; r < rows; r++) {
+        const d = scan - r;                           // > 0：还在扫描线上面
+        if (d <= 0) { i += cols; continue; }
+        for (let c = 0; c < cols; c++, i++) {
+          if (d < BAND && chr[i]) {                   // 刚扫到的一条：字在乱跳，颜色偏亮青白，正在「解码」
+            const k = 1 - d / BAND;
+            chr[i] = SCRAMBLE[ihash(i * 131 + tick) % SCRAMBLE.length];
+            cr[i] += (170 - cr[i]) * k * 0.7 + 40 * k; cg[i] += (255 - cg[i]) * k * 0.7 + 40 * k; cb[i] += (225 - cb[i]) * k * 0.7 + 40 * k;
+            mov[i] = 1;
+          } else chr[i] = 0;
+        }
+      }
+      // 扫描线本身：一条淡淡的青色细线
+      const sr = Math.floor(scan);
+      if (p > 0 && p < 1 && sr >= 0 && sr < rows) for (let c = 0, i = sr * cols; c < cols; c++, i++) {
+        if (chr[i]) continue;
+        const f = 0.35 + 0.25 * ((ihash(c * 7 + tick) & 3) === 0 ? 1 : 0);
+        chr[i] = 95; cr[i] = 90 * f; cg[i] = 255 * f; cb[i] = 210 * f; mov[i] = 1; zb[i] = 1e9;
+      }
+      // 开头只有一个闪烁的光标，在树根的位置
+      if ((introWait || it < SCAN_FROM + 0.25) && (Math.floor(t * 2.6) % 2 === 0)) force(bc, br, 95, 190, 255, 225);
+    }
+    // 星星点燃时的冲击波：一圈字符从星星往外扩散、变淡
+    if (ringAge >= 0 && ringAge < 1.6) {
+      const SG = [255, 228, 150], maxR = Math.hypot(W, H) * 0.55;
+      for (let w = 0; w < 2; w++) {
+        const a = ringAge - w * 0.22; if (a < 0) continue;
+        const R = (1 - Math.exp(-2.6 * a)) * maxR * (1 - 0.25 * w), fade = Math.max(0, 1 - a / 1.4) ** 1.5 * (w ? 0.55 : 1);
+        if (fade <= 0.01) continue;
+        const code = a < 0.35 ? 42 : a < 0.8 ? 43 : 46;
+        const n = Math.ceil(TAU * R / (cw * 0.9));
+        for (let j = 0; j < n; j++) {
+          const ang = j / n * TAU, x = sx + Math.cos(ang) * R, y = sy + Math.sin(ang) * R;
+          const k = fade * (0.75 + 0.25 * Math.sin(j * 2.3 + t * 9));
+          top(Math.floor(x / cw), Math.floor(y / ch), code, SG[0] * k, SG[1] * k, SG[2] * k, 1);
+        }
+      }
+    }
+  }
+
   let active = false;
   return {
     canvas: cv,
     get active() { return active; },
-    setActive(on) {
+    /** on：切到 ASCII。wait = 先只留一个闪烁的光标，等 intro() 再播入场动画（页面刚打开时）；否则直接是完整的画面（按 V 切换，方便无缝剪辑） */
+    setActive(on, { wait = false } = {}) {
       active = on; cv.style.display = on ? 'block' : 'none';
       if (on) { tx.setTransform(1, 0, 0, 1, 0, 0); tx.fillStyle = '#000'; tx.fillRect(0, 0, trail.width, trail.height); }
+      if (on && wait) { introWait = true; ignited = false; }
     },
+    /** 播放（重播）入场动画 */
+    intro() { introWait = false; introAt = t; ignited = false; igniteAt = -99; },
+    get introPlaying() { return introWait || t - introAt < INTRO_LEN; },
     sync,
     heart,
     /** 加上 / 去掉 3D 模型的装饰（root = 模型；null = 去掉） */
@@ -867,9 +972,10 @@ export function createAsciiTree({ camera, container = document.body }) {
       // 树高在屏幕上多少像素（火花、爱心按它缩放）
       P(0, GROUND, 0); const yb = PY; P(0, TOP, 0); unit = Math.max(20, (yb - PY) / (TOP - GROUND));
       frame();
+      introMask();
       render();
     },
-    reset() { glow = 0; hearts.length = 0; love = 0; loveUntil = -99; lightsOn = false; lightsAt = -99; starBurstAt = -99; snow = 0; garP = 0; },
+    reset() { glow = 0; hearts.length = 0; love = 0; loveUntil = -99; lightsOn = false; lightsAt = -99; starBurstAt = -99; snow = 0; garP = 0; heartRng = seeded(14); if (active) this.intro(); },
     dispose() { removeEventListener('resize', resize); cv.remove(); }
   };
 }

@@ -76,8 +76,10 @@ python3 -m http.server 8000
 | ← → ↑ ↓ | 转镜头（按住） |
 | R | 重置所有效果和视角（回到刚打开时的样子） |
 | C | 显示 / 隐藏摄像头小窗 |
-| V | 切换画面风格：原版 3D → ASCII 字符树 → 纸艺（也可以直接打开 `?style=ascii` / `?style=paper`；按 V 切换时不播入场动画，方便无缝剪辑） |
-| I | 纸艺风格：重播入场动画（用 `?style=paper` 打开页面时会自动播一次，`?intro=0` 不播） |
+| V | 切换画面风格：原版 3D → ASCII 字符树 → 纸艺（也可以直接打开 `?style=ascii` / `?style=paper`；像素画先收起来了，V 不会切到，只能用 `?style=pixel` 打开；按 V 切换时不播入场动画，方便无缝剪辑） |
+| I | 纸艺 / ASCII 风格：重播入场动画（用 `?style=paper` 或 `?style=ascii` 打开页面时会自动播一次，`?intro=0` 不播；R 重置时也会重播） |
+
+ASCII 调试视图（调画面时用）：`?style=ascii&view=value`（每个小格的亮度，挑字之前的输入）/ `view=depth`（远近）/ `view=type`（礼物、丝带）/ `view=edge`（灰 = 里面用密度阶梯，青 = 边上用形状匹配，橙 = 礼物）。
 | Shift + R | 开始 / 停止录制手部数据（只在调试模式） |
 | P | 暂停 / 继续回放（只在回放模式） |
 

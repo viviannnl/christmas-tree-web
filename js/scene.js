@@ -14,6 +14,7 @@ import { applyGiftMaterials } from './giftMaterials.js';
 import { createNeedles } from './needles.js';
 import { createAsciiTree } from './styles/asciiTree.js';
 import { createPaperTree } from './styles/paperTree.js';
+import { createPixelTree } from './styles/pixelTree.js';
 
 export const MODEL_URL = 'christmas_tree.glb';
 /** 属于「圣诞树 + 礼物」的物体（用来对准镜头） */
@@ -94,13 +95,16 @@ export function createScene(container) {
   // 风格：'original'（原版 3D）或 'ascii'（照用户的 ASCII Christmas Tree.html 画的字符树，用同一个镜头，盖在 3D 画面上面）
   const asciiTree = createAsciiTree({ camera, container });
   const paperTree = createPaperTree({ renderer, camera, controls });   // 纸艺风格：第一次切过去时才建（印刷纸片要花一点时间）
-  const STYLES = ['original', 'ascii', 'paper'];
+  const pixelTree = createPixelTree({ camera, container });            // 像素风格：第一次切过去时才加载 pixelcore 引擎
+  const STYLES = ['original', 'ascii', 'paper'];            // V 键轮换的风格
+  const HIDDEN = ['pixel'];   // 像素画先收起来（用户觉得不够好）：V 不会切到，只有 ?style=pixel 能打开
   let style = 'original';
   function setStyle(name, opts = {}) {
-    if (!STYLES.includes(name)) return style;
+    if (!STYLES.includes(name) && !HIDDEN.includes(name)) return style;
     style = name;
-    asciiTree.setActive(name === 'ascii');
+    asciiTree.setActive(name === 'ascii', opts);
     paperTree.setActive(name === 'paper', opts);
+    pixelTree.setActive(name === 'pixel');
     return style;
   }
 
@@ -190,6 +194,7 @@ export function createScene(container) {
     renderer.info.reset();
     if (style === 'ascii') return;   // 字符树自己画在 2D canvas 上，3D 画面被盖住了，不用再渲染
     if (style === 'paper') { paperTree.render(); return; }
+    if (style === 'pixel') return;   // 像素画由 pixelcore 引擎自己画在自己的 canvas 上
     renderer.toneMapping = THREE.ACESFilmicToneMapping;   // 纸艺的镜头会把它关掉，切回来时恢复
     composer.render();
   }
@@ -206,13 +211,14 @@ export function createScene(container) {
     outputPass.dispose();
     asciiTree.dispose();
     paperTree.dispose();
+    pixelTree.dispose();
     composer.dispose();
     renderer.setAnimationLoop(null);
     renderer.dispose();
     renderer.domElement.remove();
   }
 
-  return { THREE, renderer, scene, camera, controls, composer, bloom, treeGlow, env, asciiTree, paperTree, STYLES, setStyle, get style() { return style; }, load, render, resetView, orbit, dispose };
+  return { THREE, renderer, scene, camera, controls, composer, bloom, treeGlow, env, asciiTree, paperTree, pixelTree, STYLES, setStyle, get style() { return style; }, load, render, resetView, orbit, dispose };
 }
 
 /** 释放一个物体树下所有几何体、材质、贴图 */
