@@ -9,12 +9,14 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { createEnvironment } from './environment.js';
 import { applyGiftMaterials } from './giftMaterials.js';
 import { createNeedles } from './needles.js';
 import { createAsciiTree } from './styles/asciiTree.js';
 import { createPaperTree } from './styles/paperTree.js';
 import { createPixelTree } from './styles/pixelTree.js';
+import { createReveal3D } from './styles/reveal3d.js';
 
 export const MODEL_URL = 'christmas_tree.glb';
 /** 属于「圣诞树 + 礼物」的物体（用来对准镜头） */
@@ -89,9 +91,17 @@ export function createScene(container) {
   const renderPass = new RenderPass(scene, camera);
   const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.55, 0.4, 1.0);
   const outputPass = new OutputPass();
+  // 整体变暗（3D 出场的最后一步）
+  const fadePass = new ShaderPass({
+    uniforms: { tDiffuse: { value: null }, uFade: { value: 1 } },
+    vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: 'uniform sampler2D tDiffuse; uniform float uFade; varying vec2 vUv; void main() { vec4 c = texture2D(tDiffuse, vUv); gl_FragColor = vec4(c.rgb * uFade, c.a); }'
+  });
   composer.addPass(renderPass);
   composer.addPass(bloom);
+  composer.addPass(fadePass);
   composer.addPass(outputPass);
+  const reveal = createReveal3D({ scene, env, treeGlow, front, giftLight, bloom, fade: fadePass });
   // 风格：'original'（原版 3D）或 'ascii'（照用户的 ASCII Christmas Tree.html 画的字符树，用同一个镜头，盖在 3D 画面上面）
   const asciiTree = createAsciiTree({ camera, container });
   const paperTree = createPaperTree({ renderer, camera, controls });   // 纸艺风格：第一次切过去时才建（印刷纸片要花一点时间）
@@ -101,11 +111,73 @@ export function createScene(container) {
   let style = 'original';
   function setStyle(name, opts = {}) {
     if (!STYLES.includes(name) && !HIDDEN.includes(name)) return style;
+    trans = null; keepAscii = false; underStyle = 'original'; fader.style.opacity = '0';
     style = name;
     asciiTree.setActive(name === 'ascii', opts);
     paperTree.setActive(name === 'paper', opts);
     pixelTree.setActive(name === 'pixel');
     return style;
+  }
+
+  // ---------- 变身：带出场 / 入场动画地换到下一个风格（N 键 / 宣传片） ----------
+  //   3D → ASCII：ASCII 的扫描线从下往上扫，线上面还是 3D（ASCII 画布上面透明）
+  //   ASCII → 纸艺：乱码带从上往下扫、字掉下去，露出下面正在弹起来的纸世界（镜头不俯冲）
+  //   纸艺 → 3D：纸片从远到近倒下去 → 很快黑一下 → 3D 入场（暖光从树根往上亮）
+  let trans = null, keepAscii = false, underStyle = 'original';
+  const fader = document.createElement('div');
+  fader.style.cssText = 'position:fixed;inset:0;background:#000;opacity:0;pointer-events:none;z-index:1';
+  container.appendChild(fader);
+  const FADE_LEN = 0.35;
+  /** opts（宣传片用来对上音乐的节拍）：scan = ASCII 扫描线几秒，outro = ASCII 字掉下去的带几秒，fall = 字掉多久，paperSpeed = 纸艺入场的倍速 */
+  function transitionTo(next, opts = {}) {
+    if (trans || keepAscii || next === style) return false;
+    const from = style;
+    if (from === 'original' && next === 'ascii') {
+      setStyle('ascii');
+      asciiTree.intro({ over: true, ...(opts.scan ? { scan: opts.scan } : {}) });
+      underStyle = 'original';
+    } else if (from === 'ascii' && next === 'paper') {
+      style = 'paper';
+      paperTree.setActive(true, { wait: true });
+      paperTree.intro({ swoop: false, speed: opts.paperSpeed ?? 1 });
+      asciiTree.outro({ scan: opts.outro ?? 1.5, fall: opts.fall ?? 0.9 });
+      keepAscii = true;   // ASCII 画布留着，直到字都掉完
+    } else if (from === 'paper' && next === 'original') {
+      paperTree.outro();
+      trans = { kind: 'paper-out', t: 0 };
+    } else {
+      // 其他组合：黑一下再入场
+      trans = { kind: 'fade', t: 0, next };
+    }
+    return true;
+  }
+  /** 每帧调用（在各个风格 update 之后、render 之前） */
+  function tick(dt) {
+    reveal.update(dt);
+    if (keepAscii && asciiTree.outroDone) { keepAscii = false; asciiTree.setActive(false); }
+    if (!trans) return;
+    trans.t += dt;
+    const out = trans.kind === 'paper-out' ? paperTree.OUTRO_LEN - 0.4 : 0;   // 纸片快倒完的时候开始变黑
+    const k = Math.max(0, Math.min(1, (trans.t - out) / FADE_LEN));
+    fader.style.opacity = String(k);
+    if (k >= 1) {
+      const next = trans.kind === 'paper-out' ? 'original' : trans.next;
+      setStyle(next);
+      if (next === 'original') reveal.play('in');
+      else if (next === 'ascii') asciiTree.intro();
+      else if (next === 'paper') paperTree.intro({ swoop: false });
+    }
+  }
+  /** 当前风格的入场 / 出场动画（I 键 / X 键） */
+  function playIntro() {
+    if (style === 'original') reveal.play('in');
+    else if (style === 'ascii') asciiTree.intro();
+    else if (style === 'paper') paperTree.intro();
+  }
+  function playOutro() {
+    if (style === 'original') reveal.play('out');
+    else if (style === 'ascii') asciiTree.outro();
+    else if (style === 'paper') paperTree.outro();
   }
 
   function onResize() {
@@ -132,6 +204,7 @@ export function createScene(container) {
           const name = o.material.name || '';
           if (name.includes('Star')) {
             o.material = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xffcc77, emissiveIntensity: 3 });
+            reveal.setStar(o.material);
           }
           if (name.includes('FairyLights')) bulbs = o;   // 交给灯光特效接管
           if (o.name === 'Branches') branches = o;
@@ -192,10 +265,12 @@ export function createScene(container) {
 
   function render() {
     renderer.info.reset();
-    if (style === 'ascii') return;   // 字符树自己画在 2D canvas 上，3D 画面被盖住了，不用再渲染
-    if (style === 'paper') { paperTree.render(); return; }
-    if (style === 'pixel') return;   // 像素画由 pixelcore 引擎自己画在自己的 canvas 上
+    // 字符树自己画在 2D canvas 上，3D 画面被盖住了，不用再渲染；只有变身时（ASCII 画布上有透明的地方）才画下面的风格
+    const base = style === 'ascii' ? (asciiTree.needsUnder ? underStyle : null) : style;
+    if (base === 'paper') { paperTree.render(); return; }
+    if (base !== 'original') return;   // 像素画由 pixelcore 引擎自己画在自己的 canvas 上
     renderer.toneMapping = THREE.ACESFilmicToneMapping;   // 纸艺的镜头会把它关掉，切回来时恢复
+    reveal.apply();
     composer.render();
   }
 
@@ -208,7 +283,9 @@ export function createScene(container) {
     envRT.dispose();
     env.dispose();
     bloom.dispose();
+    fadePass.dispose();
     outputPass.dispose();
+    fader.remove();
     asciiTree.dispose();
     paperTree.dispose();
     pixelTree.dispose();
@@ -218,7 +295,7 @@ export function createScene(container) {
     renderer.domElement.remove();
   }
 
-  return { THREE, renderer, scene, camera, controls, composer, bloom, treeGlow, env, asciiTree, paperTree, pixelTree, STYLES, setStyle, get style() { return style; }, load, render, resetView, orbit, dispose };
+  return { THREE, renderer, scene, camera, controls, composer, bloom, treeGlow, env, asciiTree, paperTree, pixelTree, reveal, STYLES, setStyle, transitionTo, tick, playIntro, playOutro, get transitioning() { return !!trans || keepAscii; }, get style() { return style; }, get homeView() { return homeView; }, load, render, resetView, orbit, dispose };
 }
 
 /** 释放一个物体树下所有几何体、材质、贴图 */

@@ -77,7 +77,9 @@ python3 -m http.server 8000
 | R | 重置所有效果和视角（回到刚打开时的样子） |
 | C | 显示 / 隐藏摄像头小窗 |
 | V | 切换画面风格：原版 3D → ASCII 字符树 → 纸艺（也可以直接打开 `?style=ascii` / `?style=paper`；像素画先收起来了，V 不会切到，只能用 `?style=pixel` 打开；按 V 切换时不播入场动画，方便无缝剪辑） |
-| I | 纸艺 / ASCII 风格：重播入场动画（用 `?style=paper` 或 `?style=ascii` 打开页面时会自动播一次，`?intro=0` 不播；R 重置时也会重播） |
+| I | 重播当前风格的入场动画（3D：从黑暗里亮起来；ASCII：扫描线；纸艺：纸片弹起来）。打开页面时会自动播一次，`?intro=0` 不播；R 重置时也会重播 |
+| X | 当前风格的出场动画（3D：背景从远到近暗下去、树的光从上往下灭；ASCII：字从上往下掉；纸艺：纸片从远到近倒下） |
+| N | 带动画地变身到下一个形态：3D →（扫描线）→ ASCII →（字掉下去，露出弹起来的纸世界）→ 纸艺 →（纸片倒下，黑一下，3D 入场）→ 3D |
 
 ASCII 调试视图（调画面时用）：`?style=ascii&view=value`（每个小格的亮度，挑字之前的输入）/ `view=depth`（远近）/ `view=type`（礼物、丝带）/ `view=edge`（灰 = 里面用密度阶梯，青 = 边上用形状匹配，橙 = 礼物）。
 | Shift + R | 开始 / 停止录制手部数据（只在调试模式） |
@@ -191,3 +193,8 @@ scripts/shot.mjs      开发用截图工具（全新浏览器 + 假摄像头，�
 
 - 预留：键盘 **T**、事件 `star:drawn` / `star:failed`、状态 `starCount`、配置 `effects.maxStars = 30`
 - 不会把你的画替换成标准五角星；形状识别（比如 $1 Unistroke）只是之后可选的加分项
+
+## 宣传片（`video/`）
+
+一棵树、三种形态无缝变身的 40 秒宣传片，脚本在 `video/SCRIPT.md`。网页的拍片模式 `?film`（`js/film.js`）按脚本一帧一帧推进，
+`node video/scripts/record.mjs` 录下画面，`python3 video/scripts/music.py` 合成音乐，`cd video && npm run dev` 用 Remotion Studio 预览和导出。

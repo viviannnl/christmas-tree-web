@@ -14,6 +14,8 @@ export async function openApp(page, query = '?debug&still', { waitReady = true }
     if (BENIGN.some((re) => re.test(text))) return;
     errors.push(`console.error: ${text}`);
   });
+  // 3D 入场动画（从黑暗里亮起来）会让刚打开时的截图很暗：测试默认不播（query 里自己写了 intro= 的除外）
+  if (!/[?&]intro=/.test(query)) query += (query.includes('?') ? '&' : '?') + 'intro=0';
   await page.goto(`/${query}`);
   if (waitReady) await waitReady_(page);
   return errors;

@@ -200,7 +200,7 @@ function layout(r, groundHeight) {
   return trees;
 }
 
-export function createForest({ groundHeight, fogColor, seed = 21 }) {
+export function createForest({ groundHeight, fogColor, seed = 21, reveal = null, revealGlsl = '' }) {
   const r = rng(seed);
   const group = new THREE.Group();
   group.name = 'Forest';
@@ -218,9 +218,11 @@ export function createForest({ groundHeight, fogColor, seed = 21 }) {
     const mat = new THREE.MeshBasicMaterial({ map: tex, alphaTest: 0.4, color: 0xa8b4cc });  // 被蓝色的夜光照着
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uHaze = haze;
+      if (reveal) shader.uniforms.uReveal = reveal;
       shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nvarying float vDepth;')
+        .replace('#include <common>', '#include <common>\nvarying float vDepth;\nvarying float vRevD;')
         .replace('#include <project_vertex>', `
+          vRevD = length((modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xz);
           // 广告牌：中心在 instanceMatrix 的位置，水平方向对着镜头，竖直方向保持朝上
           vec3 bc = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
           float bw = instanceMatrix[0][0], bh = length(instanceMatrix[1].xyz);   // bw 可以是负数（左右翻转）
@@ -230,7 +232,8 @@ export function createForest({ groundHeight, fogColor, seed = 21 }) {
           gl_Position = projectionMatrix * mvPosition;
           vDepth = smoothstep(12.0, 45.0, -mvPosition.z);           // 0 = 近处，1 = 远处`);
       shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying float vDepth;\nuniform vec3 uHaze;')
+        .replace('#include <common>', '#include <common>\nvarying float vDepth;\nvarying float vRevD;\nuniform vec3 uHaze;' + (reveal ? revealGlsl : ''))
+        .replace('#include <fog_fragment>', '#include <fog_fragment>' + (reveal ? '\n  gl_FragColor.rgb *= revealK(vRevD);' : ''))
         // 越远越模糊：取更模糊的 mipmap 层
         .replace('#include <map_fragment>', `
           vec4 sampledDiffuseColor = texture2D(map, vMapUv, 0.8 + vDepth * 2.4);   // 整体都柔一点，越远越模糊

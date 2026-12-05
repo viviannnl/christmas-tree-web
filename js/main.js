@@ -10,6 +10,7 @@
 //
 // 网址参数：?debug 调试面板；?replay=文件.json 回放录制数据；&speed=0.5|1|2 回放速度
 
+import './filmSeed.js';   // 拍片模式（?film）：先把随机数换成固定种子，必须是第一个 import
 import { CONFIG } from './config.js';
 import { createEventBus } from './events.js';
 import { createStore } from './state.js';
@@ -26,13 +27,15 @@ import { createLights } from './effects/lights.js';
 import { createSnowfall } from './effects/snowfall.js';
 import { createGarland } from './effects/garland.js';
 import { createHearts } from './effects/hearts.js';
+import { createFilm } from './film.js';
 
 const params = new URLSearchParams(location.search);
 const DEBUG = params.has('debug');
 const REPLAY = params.get('replay');
 const SPEED = Number(params.get('speed') ?? 1);
-const STILL = params.has('still'); // 关掉自动旋转（测试截图用，保证每张图视角一样）
-const NOCAM = params.has('nocam'); // 不开摄像头和麦克风（截图检查画面用，只用键盘 L/S/O/H）
+const FILM = params.has('film');   // 拍片模式：时间由录制程序一帧一帧推进，镜头按宣传片的脚本走（js/film.js）
+const STILL = params.has('still') || FILM; // 关掉自动旋转（测试截图用，保证每张图视角一样）
+const NOCAM = params.has('nocam') || FILM; // 不开摄像头和麦克风（截图检查画面用，只用键盘 L/S/O/H）
 const STYLE = params.get('style'); // 画面风格：original / ascii / paper（键盘 V 切换）；pixel 先收起来，只能用 ?style=pixel 打开
 
 const bus = createEventBus({ historyLimit: CONFIG.debug.eventHistory });
@@ -55,9 +58,7 @@ view.controls.addEventListener('end', () => { autoRotatePausedUntil = performanc
 let ready = false;
 let fps = 0, frames = 0, fpsWindow = performance.now(), lastTick = performance.now();
 
-view.renderer.setAnimationLoop((now) => {
-  const dt = Math.min(0.1, (now - lastTick) / 1000);
-  lastTick = now;
+function tick(now, dt, draw = true) {
   if (heldArrows.size) {
     const step = 1.3 * dt; // 每秒约 75°
     const has = (k) => (heldArrows.has(k) ? 1 : 0);
@@ -65,7 +66,7 @@ view.renderer.setAnimationLoop((now) => {
     autoRotatePausedUntil = now + AUTO_ROTATE_RESUME_MS;
   }
   view.controls.autoRotate = !STILL && now >= autoRotatePausedUntil;
-  view.controls.update();
+  if (!FILM) view.controls.update();
   view.env.update(dt);
   for (const e of effects) e.update(dt);
   // ASCII 风格：字符树跟着同一套状态走（开灯、下雪、灯带长到几成、颜色）
@@ -75,7 +76,13 @@ view.renderer.setAnimationLoop((now) => {
   view.paperTree.update(dt);
   view.pixelTree.sync({ state: store.getState(), garland: effects.find((e) => e.name === 'garland')?.stats().grownFraction ?? 0 });
   view.pixelTree.update(dt);
-  view.render();
+  view.tick(dt);
+  if (draw) view.render();
+}
+view.renderer.setAnimationLoop(FILM ? null : (now) => {
+  const dt = Math.min(0.1, (now - lastTick) / 1000);
+  lastTick = now;
+  tick(now, dt);
   frames++;
   if (now - fpsWindow >= 1000) {
     fps = (frames * 1000) / (now - fpsWindow);
@@ -168,9 +175,10 @@ function onKey(e) {
   if (e.repeat) return;
   if (k === 'c') { panel.toggle(); return; }
   if (k === 'v') { const i = view.STYLES.indexOf(view.style); view.setStyle(view.STYLES[(i + 1) % view.STYLES.length]); return; }
+  if (k === 'n') { const i = view.STYLES.indexOf(view.style); if (i >= 0) view.transitionTo(view.STYLES[(i + 1) % view.STYLES.length]); return; } // 带出场 / 入场动画地变身
+  if (k === 'x') { view.playOutro(); return; }   // 当前风格的出场动画
   if (k === 'r') { lifecycle.reset(); return; }
-  if (k === 'i' && view.style === 'paper') { view.paperTree.intro(); return; } // 纸艺：重播入场动画
-  if (k === 'i' && view.style === 'ascii') { view.asciiTree.intro(); return; } // ASCII：重播入场动画
+  if (k === 'i') { view.playIntro(); return; } // 重播当前风格的入场动画（3D / ASCII / 纸艺）
   if (k === 'p' && REPLAY) { input.togglePause?.(); return; }
   // 'T' 预留给第二阶段（空中画星星），第一阶段不使用
   if (KEY_EVENTS[k] && ready) bus.emit(KEY_EVENTS[k], { source: 'keyboard', confidence: 1 });
@@ -228,7 +236,7 @@ if (DEBUG) {
   lifecycle.register('debug', { start: () => debug.start() });
 }
 bus.on('heart', () => { view.asciiTree.heart(); view.paperTree.heart(); view.pixelTree.heart(); });
-lifecycle.register('scene', { reset: () => { view.asciiTree.reset(); view.paperTree.reset(); view.pixelTree.reset(); view.resetView(); heldArrows.clear(); autoRotatePausedUntil = 0; }, dispose: () => view.dispose() });
+lifecycle.register('scene', { reset: () => { view.asciiTree.reset(); view.paperTree.reset(); view.pixelTree.reset(); view.resetView(); if (view.style === 'original' && params.get('intro') !== '0') view.reveal.play('in'); heldArrows.clear(); autoRotatePausedUntil = 0; }, dispose: () => view.dispose() });
 // 摄像头在后台启动：等待用户授权时不能挡住其他模块。
 // 回放要等圣诞树加载好再开始，否则开头的帧会被丢掉。
 // 麦克风在摄像头准备好之后再请求（打响指需要两者配合；没有摄像头就不用麦克风）
@@ -258,6 +266,8 @@ view.load().then((tree) => {
   loading.classList.add('done');
   if (view.style === 'paper' && view.paperTree.introPlaying) view.paperTree.intro(); // 纸艺入场动画
   if (view.style === 'ascii' && view.asciiTree.introPlaying) view.asciiTree.intro(); // ASCII 入场动画
+  if (view.style === 'original' && !FILM && params.get('intro') !== '0') view.reveal.play('in'); // 3D 入场动画（?intro=0 不播）
+  if (FILM) createFilm({ view, bus, store, effects, tick });
   setTimeout(() => loading.remove(), 900);
 }).catch((err) => {
   console.error('[main] model failed to load', err);

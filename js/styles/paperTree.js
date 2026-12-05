@@ -263,7 +263,10 @@ export function createPaperTree({ renderer, camera, controls }) {
   let glowAmt = 0, snowAmt = 0, loveUntil = -1, loveAmt = 0, lightsAt = -99;
   let time = 0;
   // 入场动画
-  let introT = -1, introWaiting = false, starLandAt = -1, flashAt = -99;
+  let introT = -1, introWaiting = false, starLandAt = -1, flashAt = -99, swoop = true, introSpeed = 1;
+  // 出场动画：所有纸片从远到近倒下去平躺，礼物摊平，树卡最后合上，星星转着飞走
+  let outroT = -1;
+  const OUTRO_LEN = 2.6;
 
   function addHinge(child, { x = 0, y = 0, z = 0, yaw = 0, size = 0.4, rest = 0, kind = 'piece', sway = 0, parent = scene }) {
     const h = hinge(child, { at: new THREE.Vector3(x, y, z), yaw, open: 1, size, rest });
@@ -553,10 +556,26 @@ export function createPaperTree({ renderer, camera, controls }) {
     }
     for (const h of hearts) { h.t0 = -1; h.g.visible = false; }
   }
-  function startIntro() {
+  /** swoop = false：镜头不动（不从正上方俯冲下来），只有纸片弹起来 → 和别的风格的镜头一样，可以无缝衔接 */
+  function startIntro({ swoop: sw = true, speed = 1 } = {}) {
+    introSpeed = speed;   // 宣传片里要快一点（整个入场按这个倍数加速）
     if (!built) return;
     scheduleIntro();
-    introT = 0; introWaiting = false; starLandAt = -1;
+    introT = 0; introWaiting = false; starLandAt = -1; outroT = -1; swoop = sw;
+  }
+  function startOutro() {
+    if (!built) return;
+    introT = -1; introWaiting = false; outroT = 0;
+    let far = 1;
+    for (const rec of hinges) far = Math.max(far, Math.hypot(rec.x, rec.z));
+    for (const rec of hinges) {
+      const rad = Math.hypot(rec.x, rec.z), ang = ((Math.atan2(rec.z, rec.x) + TAU) % TAU) / TAU;
+      if (rec.kind === 'fin') rec.delay = 1.15 + rec.fin * 0.07;
+      else if (rec.kind === 'gift') rec.delay = 0.95 + (rec.order ?? 0) * 0.06;
+      else rec.delay = (1 - rad / far) * 0.9 + ang * 0.15;          // 远山先倒，然后松树、雪堆，一圈圈往里
+      rec.started = true;
+      rec.h.set(0, rec.delay);
+    }
   }
   function openAll() {
     introT = -1; introWaiting = false;
@@ -599,7 +618,7 @@ export function createPaperTree({ renderer, camera, controls }) {
     pcam.fov = camera.fov; pcam.aspect = camera.aspect; pcam.updateProjectionMatrix();
     pcam.position.copy(camera.position).multiplyScalar(K);
     pcam.quaternion.copy(camera.quaternion);
-    if (introT >= 0 && introT < INTRO_LEN && controls) {
+    if (swoop && introT >= 0 && introT < INTRO_LEN && controls) {
       // 入场：从正上方往下看（整个世界还平躺在纸面上），转着圈俯冲到 3D 版的低角度镜头
       const k = easeInOut(introT / (INTRO_LEN - 0.4));
       _tgt.copy(controls.target).multiplyScalar(K);
@@ -620,8 +639,9 @@ export function createPaperTree({ renderer, camera, controls }) {
     dt = Math.min(0.05, Math.max(0, dt));
     time += dt;
     if (!built || !active) return;
-    if (introT >= 0) introT += dt;
+    if (introT >= 0) introT += dt * introSpeed;
     if (introT > INTRO_LEN + 1) introT = -1;
+    if (outroT >= 0) outroT += dt;
 
     // 纸片弹起来
     for (const rec of hinges) {
@@ -633,7 +653,13 @@ export function createPaperTree({ renderer, camera, controls }) {
     // 星星：入场时从天上转着掉下来，落到树顶时撒彩纸屑
     if (star) {
       const restY = TIP - 1.3;
-      if (introT >= 0 && introT < INTRO_LEN + 1) {
+      if (outroT >= 0) {
+        // 出场：星星往上一跳，转着飞走
+        const t = Math.max(0, outroT - 1.0);
+        star.position.y = restY + 1.2 * Math.sin(Math.min(t, 0.3) / 0.3 * Math.PI * 0.5) + Math.max(0, t - 0.15) ** 2 * 70;
+        star.rotation.y = t * t * 9 * Math.PI;
+        star.visible = star.position.y < restY + 80;
+      } else if (introT >= 0 && introT < INTRO_LEN + 1) {
         const t = introT - 1.85;
         if (t < 0) { star.visible = false; }
         else {
@@ -761,12 +787,16 @@ export function createPaperTree({ renderer, camera, controls }) {
       active = on;
       if (!on) return;
       build();
-      if (wait) { scheduleIntro(); introWaiting = true; introT = -1; star.visible = false; }
-      else if (introT < 0 && !introWaiting) openAll();
+      if (wait) { scheduleIntro(); introWaiting = true; introT = -1; outroT = -1; star.visible = false; }
+      else if ((introT < 0 && !introWaiting) || outroT >= 0) { outroT = -1; openAll(); }
     },
     /** 播放入场动画（页面加载好以后、按 R、按 I） */
-    intro: () => { if (active) startIntro(); },
+    intro: (opts) => { if (active) startIntro(opts); },
+    /** 出场：倒着收起来，从远到近（大约 OUTRO_LEN 秒） */
+    outro: () => { if (active) startOutro(); },
     get introPlaying() { return introT >= 0 || introWaiting; },
+    get outroDone() { return outroT >= OUTRO_LEN; },
+    OUTRO_LEN,
     sync, heart, update,
     /** 3D 模型加载后：记下每个礼物的位置和大小（世界单位），按真实位置重建纸盒 */
     setGifts(model) {

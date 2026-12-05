@@ -53,22 +53,41 @@ export function createEnvironment({ scene, renderer }) {
   const r = rng(5);
   const group = new THREE.Group();
   group.name = 'SnowyForest';
+  // 入场 / 出场（reveal3d.js）：x = rIn（离树比它远的地方才亮：从远到近亮起来），y = rOut（比它近的才亮：从远到近暗下去），z = 天空亮度
+  const reveal = { value: new THREE.Vector3(-100, 1e4, 1) };
+  const REVEAL_GLSL = `
+    uniform vec3 uReveal;
+    float revealK(float d) { return smoothstep(uReveal.x - 6.0, uReveal.x, d) * (1.0 - smoothstep(uReveal.y, uReveal.y + 6.0, d)); }`;
+  /** 给一个普通材质加上「按离树的距离亮 / 暗」（在雾之后乘，雾的颜色也一起变暗） */
+  function addReveal(mat) {
+    const prev = mat.onBeforeCompile;
+    mat.onBeforeCompile = (shader, r) => {
+      prev?.call(mat, shader, r);
+      shader.uniforms.uReveal = reveal;
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying float vRevD;')
+        .replace('#include <project_vertex>', '#include <project_vertex>\n  vRevD = length((modelMatrix * vec4(transformed, 1.0)).xz);');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying float vRevD;' + REVEAL_GLSL)
+        .replace('#include <fog_fragment>', '#include <fog_fragment>\n  gl_FragColor.rgb *= revealK(vRevD);');
+    };
+  }
 
   // ---------- 夜空 ----------
   const skyMat = track(new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, fog: false,
-    uniforms: { uTop: { value: SKY_TOP.clone() }, uHorizon: { value: SKY_HORIZON.clone() }, uNight: { value: 0 } },
+    uniforms: { uTop: { value: SKY_TOP.clone() }, uHorizon: { value: SKY_HORIZON.clone() }, uNight: { value: 0 }, uReveal: reveal },
     vertexShader: /* glsl */`
       varying vec3 vDir;
       void main() { vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: /* glsl */`
-      uniform vec3 uTop, uHorizon; uniform float uNight;
+      uniform vec3 uTop, uHorizon, uReveal; uniform float uNight;
       varying vec3 vDir;
       void main() {
         float h = clamp(vDir.y, 0.0, 1.0);
         vec3 c = mix(uHorizon, uTop, smoothstep(0.0, 0.6, pow(h, 0.6)));
         c = mix(c, c * vec3(1.15, 1.2, 1.3) + vec3(0.02, 0.03, 0.06), uNight * 0.6);  // 下雪时天空亮一点、更蓝（被雪反光照亮）
-        gl_FragColor = vec4(c, 1.0);
+        gl_FragColor = vec4(c * uReveal.z, 1.0);
         #include <colorspace_fragment>
       }`
   }));
@@ -89,7 +108,7 @@ export function createEnvironment({ scene, renderer }) {
   starGeo.setAttribute('size', new THREE.BufferAttribute(ss, 1));
   const starMat = track(new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
-    uniforms: { uTime: { value: 0 }, uPx: { value: 1 } },
+    uniforms: { uTime: { value: 0 }, uPx: { value: 1 }, uReveal: reveal },
     vertexShader: /* glsl */`
       attribute float size; uniform float uTime, uPx; varying float vTw;
       void main() {
@@ -98,10 +117,10 @@ export function createEnvironment({ scene, renderer }) {
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: /* glsl */`
-      varying float vTw;
+      uniform vec3 uReveal; varying float vTw;
       void main() {
         float d = length(gl_PointCoord - 0.5);
-        gl_FragColor = vec4(vec3(0.85, 0.9, 1.0) * 2.0 * vTw * smoothstep(0.5, 0.0, d), 1.0);
+        gl_FragColor = vec4(vec3(0.85, 0.9, 1.0) * 2.0 * vTw * smoothstep(0.5, 0.0, d) * uReveal.z, 1.0);
       }`
   }));
   const stars = new THREE.Points(starGeo, starMat);
@@ -116,13 +135,14 @@ export function createEnvironment({ scene, renderer }) {
   for (let i = 0; i < gp.count; i++) gp.setY(i, groundHeight(gp.getX(i), gp.getZ(i)));
   groundGeo.computeVertexNormals();
   const groundMat = track(new THREE.MeshStandardMaterial({ color: 0xd2ddef, roughness: 0.85, metalness: 0 }));
+  addReveal(groundMat);
   const ground = new THREE.Mesh(groundGeo, groundMat);
   ground.name = 'SnowField';
   ground.position.y = -0.005;
   group.add(ground);
 
   // ---------- 背景森林（自然的雪夜云杉林，见 forest.js） ----------
-  const forest = createForest({ groundHeight, fogColor: FOG });
+  const forest = createForest({ groundHeight, fogColor: FOG, reveal, revealGlsl: REVEAL_GLSL });
   group.add(forest.group);
 
   // ---------- 林子里的暖色光斑（远处的灯，柔和的散景） ----------
@@ -141,13 +161,13 @@ export function createEnvironment({ scene, renderer }) {
   bokehGeo.setAttribute('aPhase', new THREE.BufferAttribute(bph, 1));
   const bokehMat = track(new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
-    uniforms: { uTime: { value: 0 }, uScale: { value: 500 } },
+    uniforms: { uTime: { value: 0 }, uScale: { value: 500 }, uReveal: reveal },
     vertexShader: /* glsl */`
-      attribute float aSize, aPhase; uniform float uTime, uScale; varying float vA;
+      attribute float aSize, aPhase; uniform float uTime, uScale; varying float vA;` + REVEAL_GLSL + `
       void main() {
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
         gl_PointSize = aSize * uScale / -mv.z;
-        vA = (0.75 + 0.25 * sin(uTime * 0.8 + aPhase)) * clamp(16.0 / -mv.z, 0.4, 1.0);
+        vA = (0.75 + 0.25 * sin(uTime * 0.8 + aPhase)) * clamp(16.0 / -mv.z, 0.4, 1.0) * revealK(length(position.xz));
         gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: /* glsl */`
@@ -230,7 +250,7 @@ export function createEnvironment({ scene, renderer }) {
   ringGeo.setAttribute('aPhase', new THREE.BufferAttribute(rph, 1));
   const ringMat = track(new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
-    uniforms: { uTime: { value: 0 }, uScale: { value: 500 }, uAccent: accent, uWarm: { value: WARM }, uPink: { value: PINK } },
+    uniforms: { uTime: { value: 0 }, uScale: { value: 500 }, uAccent: accent, uWarm: { value: WARM }, uPink: { value: PINK }, uGlow: { value: 1 } },
     vertexShader: /* glsl */`
       attribute float aSize, aPhase; uniform float uTime, uScale; varying float vTw;
       void main() {
@@ -240,12 +260,12 @@ export function createEnvironment({ scene, renderer }) {
         gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: /* glsl */`
-      uniform float uAccent; uniform vec3 uWarm, uPink; varying float vTw;
+      uniform float uAccent, uGlow; uniform vec3 uWarm, uPink; varying float vTw;
       void main() {
         float d = length(gl_PointCoord - 0.5) * 2.0;
         if (d > 1.0) discard;
         vec3 c = mix(uWarm, uPink, uAccent);
-        gl_FragColor = vec4(c * (smoothstep(0.4, 0.0, d) * 2.0 + exp(-d * d * 4.0) * 0.5) * vTw, 1.0);
+        gl_FragColor = vec4(c * (smoothstep(0.4, 0.0, d) * 2.0 + exp(-d * d * 4.0) * 0.5) * vTw * uGlow, 1.0);
       }`
   }));
   const ring = new THREE.Points(ringGeo, ringMat);
@@ -276,8 +296,19 @@ export function createEnvironment({ scene, renderer }) {
   scene.background = SKY_TOP.clone();
 
   let time = 0, night = 0;
+  // 入场 / 出场的亮度（1 = 正常）：lights = 天光和月光，glow = 树下的暖光和光点，flurry = 空中的小雪
+  const rv = { lights: 1, glow: 1, flurry: 1 };
+  const fogBase = scene.fog.color.clone();
   function update(dt) {
     time += dt;
+    hemi.intensity = (0.75 + 0.35 * night) * rv.lights;
+    moon.intensity = 0.55 * rv.lights;
+    scene.fog.color.copy(fogBase).multiplyScalar(Math.min(reveal.value.z, rv.lights));
+    warmPool.intensity = 2.0 * rv.glow;
+    front.intensity = 0.35 * rv.glow;
+    poolMat.opacity = 0.22 * rv.glow;
+    ringMat.uniforms.uGlow.value = rv.glow;
+    flurryMat.uniforms.uAmount.value = (1 + 0.8 * night) * rv.flurry;
     const h = renderer.domElement.height;
     starMat.uniforms.uTime.value = time;
     starMat.uniforms.uPx.value = Math.min(devicePixelRatio, 2);
@@ -289,7 +320,7 @@ export function createEnvironment({ scene, renderer }) {
     ringMat.uniforms.uScale.value = h;
     poolMat.color.copy(WARM).lerp(PINK, accent.value);
     warmPool.color.setHex(0xffa860).lerp(PINK, accent.value * 0.8);
-    for (const l of candles) l.intensity = 0.2 * (0.9 + 0.07 * Math.sin(time * 9.7 + l.userData.phase) + 0.04 * Math.sin(time * 15.3 + l.userData.phase));
+    for (const l of candles) l.intensity = rv.glow * 0.2 * (0.9 + 0.07 * Math.sin(time * 9.7 + l.userData.phase) + 0.04 * Math.sin(time * 15.3 + l.userData.phase));
   }
 
   return {
@@ -298,9 +329,15 @@ export function createEnvironment({ scene, renderer }) {
     setNight(m) {
       night = m;
       skyMat.uniforms.uNight.value = m;
-      scene.fog.color.copy(FOG).lerp(new THREE.Color('#3a5080'), m * 0.6);
-      hemi.intensity = 0.75 + 0.35 * m;
-      flurryMat.uniforms.uAmount.value = 1 + 0.8 * m;   // 下雪时空中的小雪更密、更亮
+      fogBase.copy(FOG).lerp(new THREE.Color('#3a5080'), m * 0.6);   // 下雪时空中的小雪更密、更亮（update 里用）
+    },
+    /** 入场 / 出场（reveal3d.js）：{ rIn, rOut, sky, lights, glow, flurry }，不给的保持不变 */
+    setReveal(o) {
+      const v = reveal.value;
+      if (o.rIn !== undefined) v.x = o.rIn;
+      if (o.rOut !== undefined) v.y = o.rOut;
+      if (o.sky !== undefined) v.z = o.sky;
+      for (const k of ['lights', 'glow', 'flurry']) if (o[k] !== undefined) rv[k] = o[k];
     },
     /** 树下光的颜色：0 = 暖金色，1 = 粉色（比心时） */
     setAccent(k) { accent.value = THREE.MathUtils.clamp(k, 0, 1); },

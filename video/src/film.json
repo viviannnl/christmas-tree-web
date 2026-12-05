@@ -1,0 +1,138 @@
+{
+  "duration": 22,
+  "fps": 30,
+  "slow": 0.15,
+  "garlandGrowMs": 350,
+  "spins": [
+    [
+      2.95,
+      4.16,
+      1
+    ],
+    [
+      4.85,
+      6.03,
+      1
+    ],
+    [
+      7.28,
+      9.09,
+      2
+    ],
+    [
+      14,
+      15.23,
+      1
+    ],
+    [
+      18.1,
+      19.27,
+      1
+    ]
+  ],
+  "cues": [
+    [
+      0,
+      "reveal-in",
+      {
+        "scale": 1.087
+      }
+    ],
+    [
+      2.9,
+      "lights:toggle"
+    ],
+    [
+      2.95,
+      "to:ascii",
+      {
+        "scan": 1.2
+      }
+    ],
+    [
+      4.85,
+      "to:paper",
+      {
+        "outro": 0.9,
+        "fall": 0.5,
+        "paperSpeed": 2.6
+      }
+    ],
+    [
+      7.5,
+      "cut:original"
+    ],
+    [
+      7.71,
+      "cut:ascii"
+    ],
+    [
+      7.9,
+      "cut:paper"
+    ],
+    [
+      8.1,
+      "cut:original"
+    ],
+    [
+      8.3,
+      "cut:ascii"
+    ],
+    [
+      8.5,
+      "cut:paper"
+    ],
+    [
+      8.89,
+      "cut:original"
+    ],
+    [
+      9.29,
+      "circle:loop"
+    ],
+    [
+      10.5,
+      "snow:toggle"
+    ],
+    [
+      12.07,
+      "circle:loop"
+    ],
+    [
+      13.28,
+      "heart"
+    ],
+    [
+      14,
+      "to:ascii",
+      {
+        "scan": 1.2
+      }
+    ],
+    [
+      16.09,
+      "heart"
+    ],
+    [
+      17.28,
+      "circle:loop"
+    ],
+    [
+      18.1,
+      "to:paper",
+      {
+        "outro": 0.9,
+        "fall": 0.5,
+        "paperSpeed": 2.6
+      }
+    ],
+    [
+      20.09,
+      "heart"
+    ],
+    [
+      20.87,
+      "circle:loop"
+    ]
+  ]
+}

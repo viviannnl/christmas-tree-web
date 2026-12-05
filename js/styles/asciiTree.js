@@ -691,7 +691,11 @@ export function createAsciiTree({ camera, container = document.body }) {
     if (VIEW) { renderDebug(); return; }
     tx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     tx.globalCompositeOperation = 'source-over'; tx.fillStyle = 'rgba(0,0,0,0.55)'; tx.fillRect(0, 0, W, H);
-    ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1; ctx.fillStyle = bgGrad; ctx.fillRect(0, 0, W, H);
+    ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+    // 变身时（clipTop > 0）：clipTop 上面是透明的，露出下面另一种风格的画面
+    const clipped = clipTop > 0;
+    if (clipped) { ctx.clearRect(0, 0, W, H); ctx.save(); ctx.beginPath(); ctx.rect(0, clipTop, W, H - clipTop); ctx.clip(); }
+    ctx.fillStyle = bgGrad; ctx.fillRect(0, 0, W, H);
     const font = `700 ${fs}px ${FONT}`;
     for (const g of [ctx, tx]) { g.font = font; g.textAlign = 'center'; g.textBaseline = 'middle'; }
     const col = (i) => `rgb(${Math.min(255, cr[i]) | 0},${Math.min(255, cg[i]) | 0},${Math.min(255, cb[i]) | 0})`;
@@ -711,10 +715,19 @@ export function createAsciiTree({ camera, container = document.body }) {
       ctx.fillRect(halo.x - halo.r, halo.y - halo.r, halo.r * 2, halo.r * 2);
       ctx.globalCompositeOperation = 'source-over';
     }
+    if (clipped) ctx.restore();
     for (let r = 0, i = 0; r < rows; r++) for (let c = 0; c < cols; c++, i++) {
       if (!chr[i] || mov[i]) continue;
       ctx.fillStyle = col(i); ctx.fillText(STR[chr[i]], (c + 0.5) * cw, (r + 0.5) * ch);
     }
+    // 出场时往下掉的字（不在网格上，位置是连续的）
+    for (let k = 0; k < nFall; k++) {
+      const o = k * 6;
+      ctx.globalAlpha = fall[o + 5];
+      ctx.fillStyle = `rgb(${fall[o + 2] | 0},${fall[o + 3] | 0},${fall[o + 4] | 0})`;
+      ctx.fillText(STR[fallCode[k]], fall[o], fall[o + 1]);
+    }
+    ctx.globalAlpha = 1;
     // 发光：小模糊 + 大模糊，叠加回去
     g1x.filter = hasFilter ? 'blur(1.5px)' : 'none'; g1x.clearRect(0, 0, g1.width, g1.height); g1x.drawImage(cv, 0, 0, g1.width, g1.height);
     g2x.filter = hasFilter ? 'blur(2px)' : 'none'; g2x.clearRect(0, 0, g2.width, g2.height); g2x.drawImage(g1, 0, 0, g2.width, g2.height);
@@ -888,17 +901,61 @@ export function createAsciiTree({ camera, container = document.body }) {
   const INTRO_LEN = 4.4, SCAN_FROM = 0.8, SCAN_TO = 3.1, BAND = 4;
   const SCRAMBLE = '*+=-:/\\|x#%<>^~'.split('').map((ch) => ch.charCodeAt(0));
   let introAt = -99, introWait = false, ignited = true, igniteAt = -99;
+  // over = true：变身用的入场（不黑屏、没有光标；扫描线上面是透明的，露出下面的 3D 画面）
+  let introOver = false, clipTop = 0;
+  // 出场：一条乱码带从上往下扫，扫过的字往下掉，上面变透明（露出下一个风格）
+  const GRAV = 2600;
+  let OUTRO_SCAN = 1.5, FALL_LIFE = 0.9, OUTRO_LEN = 2.6;   // outro({ scan, fall }) 可以改快
+  let scanDur = SCAN_TO - SCAN_FROM, introLen = INTRO_LEN;   // intro({ scan }) 可以改快
+  let outroAt = -99;
+  let fall = new Float32Array(6 * 4096), fallCode = new Uint8Array(4096), nFall = 0;
   const ihash = (n) => { n = (n ^ 61) ^ (n >>> 16); n = Math.imul(n, 9); n ^= n >>> 4; n = Math.imul(n, 0x27d4eb2d); return (n ^ (n >>> 15)) >>> 0; };
+  function outroMask() {
+    nFall = 0;
+    if (outroAt < 0) return;
+    const ot = t - outroAt;
+    const speed = (rows + 2 * BAND) / OUTRO_SCAN;                // 每秒扫过多少行（匀速）
+    const band = -BAND + speed * ot;                              // 乱码带的下沿（行）：它上面的字都在往下掉
+    clipTop = Math.max(0, Math.min(H, Math.floor(band) * ch));
+    const tick = Math.floor(t * 18);
+    for (let r = 0, i = 0; r < rows; r++) {
+      const d = band - r;                                         // > 0：带已经扫到这一行
+      if (d <= 0) { i += cols; continue; }
+      for (let c = 0; c < cols; c++, i++) {
+        if (!chr[i]) continue;
+        if (d < BAND) {                                           // 带里：字乱跳，偏亮青白
+          const k = d / BAND;
+          chr[i] = SCRAMBLE[ihash(i * 131 + tick) % SCRAMBLE.length];
+          cr[i] += (170 - cr[i]) * k * 0.6; cg[i] += (255 - cg[i]) * k * 0.6; cb[i] += (225 - cb[i]) * k * 0.6;
+          mov[i] = 0; zb[i] = 1e9;
+          continue;
+        }
+        // 带扫过去以后：这个字开始往下掉（加速），一边掉一边轻轻左右飘、变淡
+        const age = (d - BAND) / speed, h = ihash(i * 7919);
+        const y = (r + 0.5) * ch + 0.5 * GRAV * age * age * (0.75 + 0.5 * (h & 255) / 255);
+        const a = Math.max(0, 1 - age / FALL_LIFE);
+        chr[i] = 0;
+        if (y > H + ch || a <= 0.02 || nFall >= fallCode.length) continue;
+        const o = nFall * 6;
+        fall[o] = (c + 0.5) * cw + Math.sin(age * 5 + (h >> 8 & 63)) * cw * 0.6 * age;
+        fall[o + 1] = y; fall[o + 2] = cr[i] + 40; fall[o + 3] = cg[i] + 40; fall[o + 4] = cb[i] + 40; fall[o + 5] = a;
+        fallCode[nFall++] = SCRAMBLE[(h >> 4) % SCRAMBLE.length];
+      }
+    }
+    if (ot > OUTRO_LEN) { clipTop = H; }
+  }
   function introMask() {
     const it = introWait ? 0 : t - introAt;
     const ringAge = t - igniteAt;
-    if (!introWait && it > INTRO_LEN && ringAge > 1.6) return;
+    if (outroAt < 0 && introOver && it > introLen) clipTop = 0;
+    if (!introWait && it > introLen && ringAge > 1.6) return;
     P(0, GROUND, 0); const bc = cellC(), br = cellR();
     P(0, TOP + 0.06, 0); const sx = PX, sy = PY, starRow = cellR();
-    if (introWait || it <= INTRO_LEN) {
+    if (introWait || it <= introLen) {
       // 扫描线的位置（行号）：它下面的行已经解码好，上面的还是黑的
-      const p = introWait ? 0 : smooth(Math.min(1, Math.max(0, (it - SCAN_FROM) / (SCAN_TO - SCAN_FROM))));
+      const p = introWait ? 0 : smooth(Math.min(1, Math.max(0, (it - SCAN_FROM) / scanDur)));
       const scan = rows + 2 - (rows + 2 + BAND + 2) * p;
+      if (introOver) clipTop = Math.max(0, Math.min(H, Math.floor(scan) * ch));
       if (!ignited && scan <= starRow + 0.5) { ignited = true; igniteAt = t; starBurstAt = t; }
       if (!ignited) halo.a = 0;
       const tick = Math.floor(t * 18);
@@ -922,7 +979,7 @@ export function createAsciiTree({ camera, container = document.body }) {
         chr[i] = 95; cr[i] = 90 * f; cg[i] = 255 * f; cb[i] = 210 * f; mov[i] = 1; zb[i] = 1e9;
       }
       // 开头只有一个闪烁的光标，在树根的位置
-      if ((introWait || it < SCAN_FROM + 0.25) && (Math.floor(t * 2.6) % 2 === 0)) force(bc, br, 95, 190, 255, 225);
+      if (!introOver && (introWait || it < SCAN_FROM + 0.25) && (Math.floor(t * 2.6) % 2 === 0)) force(bc, br, 95, 190, 255, 225);
     }
     // 星星点燃时的冲击波：一圈字符从星星往外扩散、变淡
     if (ringAge >= 0 && ringAge < 1.6) {
@@ -951,10 +1008,21 @@ export function createAsciiTree({ camera, container = document.body }) {
       active = on; cv.style.display = on ? 'block' : 'none';
       if (on) { tx.setTransform(1, 0, 0, 1, 0, 0); tx.fillStyle = '#000'; tx.fillRect(0, 0, trail.width, trail.height); }
       if (on && wait) { introWait = true; ignited = false; }
+      if (on) { outroAt = -99; nFall = 0; if (!introOver || t - introAt > introLen) clipTop = 0; }
+      if (!on) { introOver = false; clipTop = 0; outroAt = -99; }
     },
-    /** 播放（重播）入场动画 */
-    intro() { introWait = false; introAt = t; ignited = false; igniteAt = -99; },
-    get introPlaying() { return introWait || t - introAt < INTRO_LEN; },
+    /** 播放（重播）入场动画。over = true：变身用（扫描线上面透明，露出下面的风格；开头没有黑屏和光标） */
+    intro({ over = false, scan = SCAN_TO - SCAN_FROM } = {}) {
+      scanDur = scan; introLen = SCAN_FROM + scan + 1.3;
+      introWait = false; introAt = over ? t - SCAN_FROM : t; ignited = false; igniteAt = -99; outroAt = -99;
+      introOver = over; clipTop = over ? H : 0;
+    },
+    /** 出场：乱码带从上往下扫，字掉下去，扫过的地方变透明 */
+    outro({ scan = 1.5, fall = 0.9 } = {}) { OUTRO_SCAN = scan; FALL_LIFE = fall; OUTRO_LEN = scan + fall + 0.2; outroAt = t; introWait = false; introAt = -99; ignited = true; },
+    get introPlaying() { return introWait || t - introAt < introLen; },
+    /** 下面要不要画另一个风格（变身中：有透明的地方） */
+    get needsUnder() { return clipTop > 0; },
+    get outroDone() { return outroAt >= 0 && t - outroAt >= OUTRO_LEN; },
     sync,
     heart,
     /** 加上 / 去掉 3D 模型的装饰（root = 模型；null = 去掉） */
@@ -973,6 +1041,7 @@ export function createAsciiTree({ camera, container = document.body }) {
       P(0, GROUND, 0); const yb = PY; P(0, TOP, 0); unit = Math.max(20, (yb - PY) / (TOP - GROUND));
       frame();
       introMask();
+      outroMask();
       render();
     },
     reset() { glow = 0; hearts.length = 0; love = 0; loveUntil = -99; lightsOn = false; lightsAt = -99; starBurstAt = -99; snow = 0; garP = 0; heartRng = seeded(14); if (active) this.intro(); },
